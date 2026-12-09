@@ -15,7 +15,14 @@
   const preview = user.preview_by || null;
   document.getElementById('logout').innerHTML = icon(preview ? 'x' : 'logout');
   document.getElementById('logout').title = preview ? 'Exit preview' : 'Sign out';
-  document.getElementById('logout').onclick = () => (preview ? UI.exitPreview() : UI.logout('student'));
+  document.getElementById('logout').onclick = () => (preview ? UI.exitPreview() : UI.confirmLogout('student'));
+  UI.accountMenu(document.getElementById('tb-avatar'), { user, role: 'student', preview, onRename: renamed });
+  function renamed() {
+    document.getElementById('sb-name').textContent = user.name;
+    document.getElementById('sb-avatar').textContent = UI.initials(user.name);
+    document.getElementById('tb-avatar').textContent = UI.initials(user.name);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));   // redraw the page (greeting, profile)
+  }
   if (preview) {
     const bar = document.createElement('div');
     bar.className = 'preview-bar';

@@ -337,6 +337,7 @@ All endpoints return JSON; the session is an HttpOnly cookie.
 | `POST /api/auth/login` | – | `{role, identifier, password}`; role must match the account; `teacher` is refused on the student portal |
 | `POST /api/auth/register` | – | `{role, email, password, roll_no?, access_code?}`; a student request is created as *pending* until a teacher approves; a teacher (teacher portal only) must give the access code and is active at once |
 | `POST /api/auth/logout`, `GET /api/me`, `POST /api/me/password` | any | session + password |
+| `POST /api/me/name` | any | `{name}`; rename yourself, at most twice (`name_changes_left` in `/api/me`); teachers can still edit names on the Students/Teachers pages |
 | `POST /api/preview` `{student_id}`, `DELETE /api/preview` | teacher | start / stop viewing the student portal as that student (student routes then run read-only as them) |
 | `PUT /api/teacher/users/{id}/approve` `{name, roll_no, group_name}` | teacher | approve a pending student request (`DELETE /api/teacher/users/{id}` rejects) |
 | `GET /api/teacher/requests` | teacher | pending requests, polled by the portal for live invites |

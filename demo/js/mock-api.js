@@ -158,7 +158,8 @@
   }
 
   /* ---------- shared query helpers ---------- */
-  const publicUser = (u) => ({ id: u.id, role: u.role, name: u.name, email: u.email, roll_no: u.roll_no, group_name: u.group_name, created_at: u.created_at, status: u.status || 'active' });
+  const publicUser = (u) => ({ id: u.id, role: u.role, name: u.name, email: u.email, roll_no: u.roll_no, group_name: u.group_name, created_at: u.created_at, status: u.status || 'active', name_changes_left: Math.max(0, MAX_NAME_CHANGES - (u.name_changes || 0)) });
+  const MAX_NAME_CHANGES = 2;
   const allowedDomains = (db) => db.settings.allowed_email_domains.split(',').map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
   const settingsPayload = (db) => ({ student_signup: db.settings.student_signup === '1', teacher_signup: db.settings.teacher_signup === '1', allowed_email_domains: allowedDomains(db), teacher_code: db.settings.teacher_code });
   const filesOf = (db, aid) => db.assignment_files.filter((f) => f.assignment_id === aid).map(({ id, assignment_id, filename, size, mime, uploaded_at }) => ({ id, assignment_id, filename, size, mime, uploaded_at }));
@@ -241,6 +242,16 @@
     validatePassword(body.new_password);
     user.password_hash = hashPassword(body.new_password); save(db);
     return { ok: true };
+  }
+
+  function apiChangeName({ db, user, body }) {
+    const name = String(body.name || '').replace(/\s+/g, ' ').trim();
+    if (name.length < 2) throw new ApiError(400, 'Please enter your name (at least 2 letters).');
+    if (name.length > 80) throw new ApiError(400, 'That name is too long (80 characters at most).');
+    if (name === user.name) throw new ApiError(400, 'That is already your name.');
+    if ((user.name_changes || 0) >= MAX_NAME_CHANGES) throw new ApiError(403, `You have already changed your name ${MAX_NAME_CHANGES} times. Ask ${user.role === 'student' ? 'a teacher' : 'another teacher'} to change it for you.`);
+    user.name = name; user.name_changes = (user.name_changes || 0) + 1; save(db);
+    return { user: publicUser(user) };
   }
 
   /* ---------- files ---------- */
@@ -557,6 +568,7 @@
     ['POST', /^\/api\/auth\/logout$/, apiLogout, null],
     ['GET', /^\/api\/me$/, apiMe, 'any'],
     ['POST', /^\/api\/me\/password$/, apiChangePassword, 'any'],
+    ['POST', /^\/api\/me\/name$/, apiChangeName, 'any'],
     ['POST', /^\/api\/preview$/, apiPreviewStart, 'teacher'],
     ['DELETE', /^\/api\/preview$/, apiPreviewStop, 'teacher'],
     ['GET', /^\/api\/files\/(?<kind>assignment|submission)\/(?<id>\d+)$/, apiDownload, 'any'],

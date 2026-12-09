@@ -223,6 +223,98 @@
     } catch (_) { location.href = `/${role}/login`; return null; }
   }
 
+  /* Sign out with an "Are you sure?" step. */
+  async function confirmLogout(role) {
+    const ok = await confirmDialog('Sign out?', 'Are you sure you want to sign out of DocVault? You will need your email or ID and password to sign in again.', { danger: true, okLabel: 'Sign out' });
+    if (ok) logout(role);
+  }
+
+  /* Rename yourself: a limited number of times (the server enforces the limit). */
+  function renameDialog(user, onDone) {
+    const left = user.name_changes_left ?? 0;
+    if (left <= 0) {
+      modal({ title: 'Change your name', body: `<p style="color:var(--text-secondary)">You have already changed your name twice, which is the limit. ${user.role === 'student' ? 'Ask a teacher' : 'Ask another teacher'} to change it for you.</p>`, footer: '<button class="btn btn-primary" data-close>OK</button>' });
+      return;
+    }
+    const m = modal({
+      title: 'Change your name',
+      body: `<form id="rn-form" novalidate>
+        <div class="form-error" id="rn-err" hidden></div>
+        <div class="field"><label for="rn-name">Your name</label><input id="rn-name" name="name" maxlength="80" required value="${esc(user.name)}" autocomplete="name"></div>
+        <div class="callout ${left === 1 ? 'warn' : 'info'}" style="font-size:13px">${icon(left === 1 ? 'alert' : 'edit')}<div>${left === 1
+          ? '<strong>This is your last name change.</strong> After this, only a teacher can change it.'
+          : `You can change your name <strong>${left} more times</strong>. Teachers and classmates see this name.`}</div></div>
+      </form>`,
+      footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>${icon('check')} Save name</button>`,
+    });
+    const input = m.querySelector('#rn-name'), err = m.querySelector('#rn-err'), save = m.querySelector('[data-save]');
+    input.focus(); input.select();
+    const submit = async () => {
+      err.hidden = true;
+      const name = input.value.replace(/\s+/g, ' ').trim();
+      if (name.length < 2) { err.textContent = 'Please enter your name (at least 2 letters).'; err.hidden = false; return; }
+      if (name === user.name) { err.textContent = 'That is already your name.'; err.hidden = false; return; }
+      save.disabled = true;
+      try {
+        const { user: updated } = await api('POST', '/api/me/name', { name });
+        close(); Object.assign(user, { name: updated.name, name_changes_left: updated.name_changes_left });
+        toast(updated.name_changes_left ? `Name changed. ${updated.name_changes_left} change${updated.name_changes_left > 1 ? 's' : ''} left.` : 'Name changed. That was your last change.', 'ok');
+        if (onDone) onDone(user);
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; save.disabled = false; }
+    };
+    save.onclick = submit;
+    m.querySelector('#rn-form').onsubmit = (e) => { e.preventDefault(); submit(); };
+  }
+
+  /* The avatar in the top-right corner opens this menu: Rename and Sign out (or Exit preview). */
+  function accountMenu(button, { user, role, preview = null, onRename }) {
+    let menu = null;
+    const shut = () => {
+      if (!menu) return;
+      menu.classList.remove('show'); const m = menu; menu = null;
+      setTimeout(() => m.remove(), 160);
+      button.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', onKey); window.removeEventListener('resize', shut);
+    };
+    const outside = (e) => { if (menu && !menu.contains(e.target) && !button.contains(e.target)) shut(); };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { shut(); button.focus(); return; }
+      if (!menu || !['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+      e.preventDefault();
+      const items = [...menu.querySelectorAll('.acct-item')], i = items.indexOf(document.activeElement);
+      items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+    };
+    function openMenu() {
+      const left = user.name_changes_left ?? 0;
+      menu = document.createElement('div');
+      menu.className = 'acct-menu lg-glass'; menu.setAttribute('role', 'menu');
+      menu.innerHTML = `
+        <div class="acct-head"><div class="avatar">${esc(initials(user.name))}</div><div class="min0"><div class="acct-name">${esc(user.name)}</div><div class="acct-mail">${esc(user.email || user.roll_no || '')}</div></div></div>
+        ${preview
+          ? `<div class="acct-note">You are previewing as this student.</div>
+             <button type="button" class="acct-item" role="menuitem" data-act="exit">${icon('x')}<span>Exit preview</span></button>`
+          : `<button type="button" class="acct-item" role="menuitem" data-act="rename">${icon('edit')}<span>Rename</span><em class="${left ? '' : 'none'}">${left ? `${left} left` : 'used up'}</em></button>
+             <div class="acct-sep"></div>
+             <button type="button" class="acct-item danger" role="menuitem" data-act="logout">${icon('logout')}<span>Sign out</span></button>`}`;
+      document.body.appendChild(menu);
+      const r = button.getBoundingClientRect(), w = menu.offsetWidth;
+      menu.style.top = (r.bottom + 10) + 'px';
+      menu.style.left = Math.max(10, Math.min(r.right - w, window.innerWidth - w - 10)) + 'px';
+      requestAnimationFrame(() => menu && menu.classList.add('show'));
+      button.setAttribute('aria-expanded', 'true');
+      menu.querySelector('.acct-item').focus({ preventScroll: true });
+      menu.addEventListener('click', (e) => {
+        const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
+        shut();
+        if (act === 'rename') renameDialog(user, onRename);
+        else if (act === 'logout') confirmLogout(role);
+        else if (act === 'exit') exitPreview();
+      });
+      document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', onKey); window.addEventListener('resize', shut);
+    }
+    button.onclick = () => (menu ? shut() : openMenu());
+  }
+
   async function logout(role) {
     try { await api('POST', '/api/auth/logout'); } catch (_) {}
     location.href = `/${role}/login`;
@@ -406,5 +498,5 @@
     document.addEventListener('click', (e) => { if (sb.classList.contains('open') && !sb.contains(e.target) && !btn.contains(e.target)) sb.classList.remove('open'); });
   }
 
-  window.UI = { icon, esc, api, fmtDate, fmtDue, relDue, fmtSize, fileType, fileItem, filePicker, initials, toast, modal, closeModal: close, confirmDialog, emptyState, requireUser, logout, exitPreview, copyText, setupSidebarToggle, config, hoursLabel, outsideHours, dateTimePicker };
+  window.UI = { confirmLogout, renameDialog, accountMenu, icon, esc, api, fmtDate, fmtDue, relDue, fmtSize, fileType, fileItem, filePicker, initials, toast, modal, closeModal: close, confirmDialog, emptyState, requireUser, logout, exitPreview, copyText, setupSidebarToggle, config, hoursLabel, outsideHours, dateTimePicker };
 })();

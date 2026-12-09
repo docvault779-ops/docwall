@@ -14,7 +14,13 @@
   document.getElementById('sb-avatar').textContent = UI.initials(user.name);
   document.getElementById('tb-avatar').textContent = UI.initials(user.name);
   document.getElementById('logout').innerHTML = icon('logout');
-  document.getElementById('logout').onclick = () => UI.logout('teacher');
+  document.getElementById('logout').onclick = () => UI.confirmLogout('teacher');
+  UI.accountMenu(document.getElementById('tb-avatar'), { user, role: 'teacher', onRename: () => {
+    document.getElementById('sb-name').textContent = user.name;
+    document.getElementById('sb-avatar').textContent = UI.initials(user.name);
+    document.getElementById('tb-avatar').textContent = UI.initials(user.name);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));   // redraw the page (greeting, profile)
+  } });
   document.getElementById('search-ico').innerHTML = icon('search');
   document.getElementById('new-cta').innerHTML = `${icon('plus')} New assignment`;
   document.querySelector('.menu-btn').innerHTML = icon('menu');

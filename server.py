@@ -91,6 +91,8 @@ BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 TEACHER_CODE_ENV = os.environ.get("DOCWALL_TEACHER_CODE", "").strip()
 DEFAULT_TEACHER_CODE = "DV-TEACHER-2026"   # used on the first start when DOCWALL_TEACHER_CODE is unset; teachers change it in Settings
 
+MAX_NAME_CHANGES = 2   # how often people may rename themselves (teachers can still edit names on the Students/Teachers pages)
+
 COOKIE_NAME = "docwall_session"
 ROLES = ("student", "teacher")
 
@@ -110,7 +112,8 @@ CREATE TABLE IF NOT EXISTS users (
     group_name    TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     created_at    TEXT NOT NULL,
-    status        TEXT NOT NULL DEFAULT 'active'  -- 'pending' = student request waiting for a teacher
+    status        TEXT NOT NULL DEFAULT 'active', -- 'pending' = student request waiting for a teacher
+    name_changes  INTEGER NOT NULL DEFAULT 0      -- times the user renamed themselves (limit MAX_NAME_CHANGES)
 );
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -212,6 +215,8 @@ def init_db():
         conn.execute("ALTER TABLE sessions ADD COLUMN view_as INTEGER REFERENCES users(id) ON DELETE SET NULL")
     if "status" not in [r[1] for r in conn.execute("PRAGMA table_info(users)")]:
         conn.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+    if "name_changes" not in [r[1] for r in conn.execute("PRAGMA table_info(users)")]:
+        conn.execute("ALTER TABLE users ADD COLUMN name_changes INTEGER NOT NULL DEFAULT 0")
     cols = {r[1]: r for r in conn.execute("PRAGMA table_info(assignments)")}
     # Older databases had max_marks and due_at NOT NULL -> rebuild so both are optional.
     if any(name in cols and cols[name][3] for name in ("max_marks", "due_at")):
@@ -376,6 +381,7 @@ def public_user(u):
         "group_name": u["group_name"],
         "created_at": u["created_at"],
         "status": u["status"] if "status" in u.keys() else "active",
+        "name_changes_left": max(0, MAX_NAME_CHANGES - (u["name_changes"] if "name_changes" in u.keys() else 0)),
     }
 
 
@@ -518,6 +524,25 @@ def api_change_password(ctx):
     ctx["conn"].execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body["new_password"]), user["id"]))
     ctx["conn"].commit()
     return {"ok": True}
+
+
+def api_change_name(ctx):
+    """Anyone may rename themselves, at most MAX_NAME_CHANGES times."""
+    conn, user = ctx["conn"], ctx["user"]
+    name = re.sub(r"\s+", " ", str(ctx["body"].get("name") or "")).strip()
+    if len(name) < 2:
+        raise ApiError(400, "Please enter your name (at least 2 letters).")
+    if len(name) > 80:
+        raise ApiError(400, "That name is too long (80 characters at most).")
+    if name == user["name"]:
+        raise ApiError(400, "That is already your name.")
+    used = user["name_changes"] if "name_changes" in user.keys() else 0
+    if used >= MAX_NAME_CHANGES:
+        who = "a teacher" if user["role"] == "student" else "another teacher"
+        raise ApiError(403, f"You have already changed your name {MAX_NAME_CHANGES} times. Ask {who} to change it for you.")
+    conn.execute("UPDATE users SET name = ?, name_changes = name_changes + 1 WHERE id = ?", (name, user["id"]))
+    conn.commit()
+    return {"user": public_user(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())}
 
 
 # ---- files (shared) -------------------------------------------------------- #
@@ -1072,6 +1097,7 @@ ROUTES = [
     ("POST",   r"/api/auth/logout",                              api_logout,                      None),
     ("GET",    r"/api/me",                                       api_me,                          "any"),
     ("POST",   r"/api/me/password",                              api_change_password,             "any"),
+    ("POST",   r"/api/me/name",                                  api_change_name,                 "any"),
     ("POST",   r"/api/preview",                                  api_preview_start,               "teacher"),
     ("DELETE", r"/api/preview",                                  api_preview_stop,                "teacher"),
     ("GET",    r"/api/files/(?P<kind>assignment|submission)/(?P<id>\d+)", api_download,            "any"),
