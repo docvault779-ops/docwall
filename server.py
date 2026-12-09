@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS assignments (
     subject            TEXT NOT NULL DEFAULT '',
     description        TEXT NOT NULL DEFAULT '',
     target_group       TEXT NOT NULL DEFAULT '',
-    due_at             TEXT NOT NULL,
+    due_at             TEXT,                          -- NULL = no deadline
     max_marks          REAL,                          -- NULL = no marks, feedback only
     status             TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published')),
     allow_late         INTEGER NOT NULL DEFAULT 0,
@@ -212,8 +212,9 @@ def init_db():
         conn.execute("ALTER TABLE sessions ADD COLUMN view_as INTEGER REFERENCES users(id) ON DELETE SET NULL")
     if "status" not in [r[1] for r in conn.execute("PRAGMA table_info(users)")]:
         conn.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
-    col = next((r for r in conn.execute("PRAGMA table_info(assignments)") if r[1] == "max_marks"), None)
-    if col is not None and col[3]:  # NOT NULL in older databases -> make max marks optional
+    cols = {r[1]: r for r in conn.execute("PRAGMA table_info(assignments)")}
+    # Older databases had max_marks and due_at NOT NULL -> rebuild so both are optional.
+    if any(name in cols and cols[name][3] for name in ("max_marks", "due_at")):
         create_sql = SCHEMA.split("CREATE TABLE IF NOT EXISTS assignments (")[1].split(";")[0]
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.executescript(
@@ -337,7 +338,9 @@ def delete_stored(stored_name):
         pass
 
 
-def is_past(due_at: str) -> bool:
+def is_past(due_at) -> bool:
+    if not due_at:
+        return False   # no deadline
     try:
         return datetime.fromisoformat(due_at) < datetime.now()
     except ValueError:
@@ -577,7 +580,7 @@ def student_assignment_query(user, extra_where="", extra_args=()):
         FROM assignments a
         LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = ?
         WHERE a.status = 'published' AND (a.target_group = '' OR a.target_group = ?)
-    """ + extra_where + " ORDER BY a.due_at ASC"
+    """ + extra_where + " ORDER BY a.due_at IS NULL, a.due_at ASC"
     return sql, (user["id"], user["group_name"], *extra_args)
 
 
@@ -672,7 +675,7 @@ def teacher_assignment_rows(conn, where="", args=()):
                (SELECT COUNT(*) FROM users st WHERE st.role = 'student' AND (a.target_group = '' OR st.group_name = a.target_group)) AS student_count
         FROM assignments a LEFT JOIN users u ON u.id = a.created_by
         {where}
-        ORDER BY a.status DESC, a.due_at ASC
+        ORDER BY a.status DESC, a.due_at IS NULL, a.due_at ASC
     """
     items = attach_files(conn, rows(conn.execute(sql, args)))
     for a in items:
@@ -714,11 +717,14 @@ def api_teacher_assignment(ctx):
 
 
 def parse_assignment_body(body):
-    require(body, "title", "due_at")
-    try:
-        datetime.fromisoformat(body["due_at"])
-    except ValueError:
-        raise ApiError(400, "Due date is not valid.")
+    require(body, "title")
+    due_at = str(body.get("due_at") or "").strip() or None   # empty = no deadline
+    if due_at:
+        try:
+            datetime.fromisoformat(due_at)
+        except ValueError:
+            raise ApiError(400, "Due date is not valid.")
+        due_at = due_at[:16]
     raw_marks = body.get("max_marks")
     if raw_marks in (None, "") or (isinstance(raw_marks, str) and not raw_marks.strip()):
         max_marks = None  # optional: no marks, feedback only
@@ -737,7 +743,7 @@ def parse_assignment_body(body):
         "subject": (body.get("subject") or "").strip()[:100],
         "description": (body.get("description") or "").strip(),
         "target_group": (body.get("target_group") or "").strip().upper()[:50],
-        "due_at": body["due_at"][:16],
+        "due_at": due_at,
         "max_marks": max_marks,
         "status": status,
         "allow_late": 1 if body.get("allow_late") else 0,
@@ -1476,8 +1482,13 @@ class PortalServer(ThreadingHTTPServer):
 
 
 def main():
+    existing = os.path.exists(DB_PATH)
+    if existing:              # back up before init_db upgrades an older database
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        startup_maintenance()
     init_db()
-    startup_maintenance()
+    if not existing:
+        startup_maintenance()
     conn = db()
     teacher_code = get_setting(conn, "teacher_code")
     teacher_count = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'teacher'").fetchone()[0]

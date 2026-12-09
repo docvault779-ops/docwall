@@ -28,6 +28,10 @@
     menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18M3 6h18M3 18h18"/></svg>',
     arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>',
     back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>',
+    chevL: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+    chevR: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>',
+    chevD: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+    infinity: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.18 8.03a4 4 0 1 1 0 7.94c-2.1 0-3.7-1.6-6.18-3.97C9.52 9.63 7.92 8.03 5.82 8.03a4 4 0 1 0 0 7.94c2.1 0 3.7-1.6 6.18-3.97 2.48-2.37 4.08-3.97 6.18-3.97z"/></svg>',
     calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
     tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><path d="M7 7h.01"/></svg>',
     lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
@@ -89,7 +93,9 @@
     if (!withTime) return date;
     return date + ', ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   }
+  function fmtDue(iso) { return iso ? fmtDate(iso) : 'No deadline'; }
   function relDue(iso) {
+    if (!iso) return 'submit any time';
     const d = new Date(iso); if (isNaN(d)) return '';
     const diff = d - Date.now(); const abs = Math.abs(diff);
     const days = Math.floor(abs / 86400000), hrs = Math.floor((abs % 86400000) / 3600000), mins = Math.floor((abs % 3600000) / 60000);
@@ -245,6 +251,154 @@
     return t.length === 5 && (t < hours[0] || t > hours[1]);
   }
 
+  /* ---- Liquid Glass date & time picker (with an optional "No deadline") ---- */
+  // Value format: 'YYYY-MM-DDTHH:MM', or '' for no deadline. Returns { value (get/set), input }.
+  function dateTimePicker(host, opts = {}) {
+    const { name = 'due_at', hours = null, allowNone = true } = opts;
+    const pad = (n) => String(n).padStart(2, '0');
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const toMin = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+    const st = { date: null, h: 17, m: 0, none: false, view: null, open: false };
+
+    host.innerHTML = `<div class="dtp"><input type="hidden" name="${esc(name)}">
+      <button type="button" class="dtp-trigger" aria-haspopup="dialog" aria-expanded="false">
+        <span class="dtp-ico">${icon('calendar')}</span><span class="dtp-label"></span><span class="dtp-chev">${icon('chevD')}</span></button></div>`;
+    const input = host.querySelector('input'), trigger = host.querySelector('.dtp-trigger'), label = host.querySelector('.dtp-label');
+    const scrim = document.createElement('div'); scrim.className = 'dtp-scrim';
+    const pop = document.createElement('div'); pop.className = 'dtp-pop lg-glass'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Choose deadline');
+
+    function parse(v) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v || '');
+      if (!m) { st.date = null; st.none = allowNone; return; }
+      st.date = new Date(+m[1], +m[2] - 1, +m[3]); st.h = +m[4]; st.m = +m[5]; st.none = false;
+    }
+    function value() {
+      if (st.none || !st.date) return '';
+      const d = st.date; return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(st.h)}:${pad(st.m)}`;
+    }
+    const fmtTime = (h, m) => `${((h + 11) % 12) + 1}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`;
+    const offHours = (h, m) => hours && (h * 60 + m < toMin(hours[0]) || h * 60 + m > toMin(hours[1]));
+    function sync(fire = true) {
+      input.value = value();
+      label.innerHTML = input.value
+        ? `<strong>${st.date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</strong><span class="dtp-time">${fmtTime(st.h, st.m)}</span>`
+        : `<strong>No deadline</strong><span class="dtp-time">Students can submit any time</span>`;
+      trigger.classList.toggle('is-none', !input.value);
+      if (fire) input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function render() {
+      const view = st.view, y = view.getFullYear(), mo = view.getMonth();
+      const first = new Date(y, mo, 1), start = new Date(y, mo, 1 - first.getDay());
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const same = (a, b) => a && b && a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      let days = '';
+      for (let i = 0; i < 42; i++) {
+        const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+        const cls = ['dtp-day', d.getMonth() !== mo && 'out', same(d, today) && 'today', same(d, st.date) && 'sel', d < today && 'past'].filter(Boolean).join(' ');
+        days += `<button type="button" class="${cls}" data-day="${d.getFullYear()}-${d.getMonth()}-${d.getDate()}" tabindex="${same(d, st.date) || (!st.date && same(d, today)) ? 0 : -1}" aria-label="${d.toDateString()}">${d.getDate()}</button>`;
+      }
+      const h12 = ((st.h + 11) % 12) + 1, pm = st.h >= 12;
+      const minutes = [0, 15, 30, 45]; if (!minutes.includes(st.m)) minutes.push(st.m); minutes.sort((a, b) => a - b);
+      const quick = [['09:00', 'Morning'], ['12:00', 'Noon']];
+      if (hours) quick.push([hours[1], 'Server closes']); else quick.push(['17:00', 'Evening']);
+      if (!hours) quick.push(['23:59', 'End of day']);
+      pop.innerHTML = `
+        <div class="dtp-body ${st.none ? 'is-none' : ''}">
+          <div class="dtp-cal">
+            <div class="dtp-head">
+              <div class="dtp-month">${MONTHS[mo]} <span>${y}</span></div>
+              <div class="dtp-nav"><button type="button" class="lg-btn" data-nav="-1" aria-label="Previous month">${icon('chevL')}</button><button type="button" class="lg-btn" data-nav="1" aria-label="Next month">${icon('chevR')}</button></div>
+            </div>
+            <div class="dtp-week">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((w) => `<span>${w}</span>`).join('')}</div>
+            <div class="dtp-grid">${days}</div>
+          </div>
+          <div class="dtp-side">
+            <div class="dtp-sec">Time</div>
+            <div class="dtp-clock">${fmtTime(st.h, st.m)}${offHours(st.h, st.m) ? '<span class="dtp-off-tag">server off</span>' : ''}</div>
+            <div class="dtp-hours">${Array.from({ length: 12 }, (_, i) => i + 1).map((hh) => { const h24 = (hh % 12) + (pm ? 12 : 0); return `<button type="button" class="lg-chip ${hh === h12 ? 'sel' : ''} ${offHours(h24, 0) && offHours(h24, 59) ? 'off' : ''}" data-h="${hh}">${hh}</button>`; }).join('')}</div>
+            <div class="dtp-mins">${minutes.map((mm) => `<button type="button" class="lg-chip ${mm === st.m ? 'sel' : ''}" data-m="${mm}">:${pad(mm)}</button>`).join('')}</div>
+            <div class="lg-seg" role="group" aria-label="AM or PM"><button type="button" class="${!pm ? 'sel' : ''}" data-ap="am">AM</button><button type="button" class="${pm ? 'sel' : ''}" data-ap="pm">PM</button></div>
+            <div class="dtp-quick">${quick.map(([t, l]) => `<button type="button" class="lg-chip wide ${value().endsWith(t) ? 'sel' : ''}" data-q="${t}"><b>${fmtTime(...t.split(':').map(Number))}</b><small>${l}</small></button>`).join('')}</div>
+            ${hours ? `<div class="dtp-note">Server on ${hoursLabel(hours)}</div>` : ''}
+          </div>
+        </div>
+        <div class="dtp-foot">
+          ${allowNone ? `<label class="lg-switch"><input type="checkbox" data-none ${st.none ? 'checked' : ''}><span class="track"><span class="thumb"></span></span><span class="txt">${icon('infinity')} No deadline</span></label>` : '<span></span>'}
+          <div class="dtp-actions"><button type="button" class="lg-btn text" data-today>Today</button><button type="button" class="lg-btn primary" data-done>Done</button></div>
+        </div>`;
+      if (st.open) place();
+    }
+
+    function setTime(h, m) { st.h = h; st.m = m; if (!st.date) st.date = new Date(st.view); st.none = false; sync(); render(); }
+    pop.addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.nav) { st.view = new Date(st.view.getFullYear(), st.view.getMonth() + +b.dataset.nav, 1); render(); return; }
+      if (b.dataset.day) { const [yy, mm, dd] = b.dataset.day.split('-').map(Number); st.date = new Date(yy, mm, dd); st.none = false; if (mm !== st.view.getMonth()) st.view = new Date(yy, mm, 1); sync(); render(); pop.querySelector('.dtp-day.sel')?.focus(); return; }
+      if (b.dataset.h) { const hh = +b.dataset.h; setTime((hh % 12) + (st.h >= 12 ? 12 : 0), st.m); return; }
+      if (b.dataset.m != null && b.dataset.m !== undefined && b.hasAttribute('data-m')) { setTime(st.h, +b.dataset.m); return; }
+      if (b.dataset.ap) { const pmWanted = b.dataset.ap === 'pm'; setTime((st.h % 12) + (pmWanted ? 12 : 0), st.m); return; }
+      if (b.dataset.q) { const [h, m] = b.dataset.q.split(':').map(Number); setTime(h, m); return; }
+      if (b.hasAttribute('data-today')) { const t = new Date(); st.date = new Date(t.getFullYear(), t.getMonth(), t.getDate()); st.view = new Date(t.getFullYear(), t.getMonth(), 1); st.none = false; sync(); render(); return; }
+      if (b.hasAttribute('data-done')) close();
+    });
+    pop.addEventListener('change', (e) => {
+      if (!e.target.matches('[data-none]')) return;
+      st.none = e.target.checked;
+      if (!st.none && !st.date) { const t = new Date(); st.date = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 7); st.view = new Date(st.date.getFullYear(), st.date.getMonth(), 1); }
+      sync(); render();
+    });
+    pop.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(); trigger.focus(); return; }
+      const day = e.target.closest('.dtp-day'); if (!day) return;
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+      if (step) {
+        e.preventDefault();
+        const base = st.date || new Date(); st.date = new Date(base.getFullYear(), base.getMonth(), base.getDate() + step); st.none = false;
+        st.view = new Date(st.date.getFullYear(), st.date.getMonth(), 1); sync(); render(); pop.querySelector('.dtp-day.sel')?.focus();
+      } else if (e.key === 'Enter' && e.target.classList.contains('sel')) { e.preventDefault(); close(); trigger.focus(); }
+    });
+
+    function place() {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      if (vw < 640) { pop.classList.add('sheet'); pop.style.cssText = ''; return; }
+      pop.classList.remove('sheet');
+      const r = trigger.getBoundingClientRect(), w = Math.min(600, vw - 24);
+      pop.style.width = w + 'px';
+      const h = pop.offsetHeight;
+      let top = r.bottom + 10;
+      if (top + h > vh - 12) top = r.top - h - 10 >= 12 ? r.top - h - 10 : Math.max(12, vh - h - 12);
+      pop.style.left = Math.min(Math.max(12, r.right - w), vw - w - 12) + 'px';
+      pop.style.top = top + 'px';
+    }
+    const outside = (e) => { if (!pop.contains(e.target) && !trigger.contains(e.target)) close(); };
+    const reflow = () => st.open && place();
+    function open() {
+      if (st.open) return;
+      st.open = true; st.view = new Date((st.date || new Date()).getFullYear(), (st.date || new Date()).getMonth(), 1);
+      document.body.append(scrim, pop); render();
+      requestAnimationFrame(() => { scrim.classList.add('show'); pop.classList.add('show'); (pop.querySelector('.dtp-day[tabindex="0"]') || pop.querySelector('[data-done]')).focus({ preventScroll: true }); });
+      trigger.setAttribute('aria-expanded', 'true');
+      document.addEventListener('pointerdown', outside, true); window.addEventListener('resize', reflow); window.addEventListener('scroll', reflow, true);
+    }
+    function close() {
+      if (!st.open) return;
+      st.open = false; trigger.setAttribute('aria-expanded', 'false');
+      scrim.classList.remove('show'); pop.classList.remove('show');
+      setTimeout(() => { if (!st.open) { pop.remove(); scrim.remove(); } }, 180);
+      document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', reflow); window.removeEventListener('scroll', reflow, true);
+    }
+    trigger.onclick = () => (st.open ? close() : open());
+
+    parse(opts.value); sync(false);
+    return {
+      input,
+      get value() { return value(); },
+      set value(v) { parse(v); sync(); if (st.open) { st.view = new Date((st.date || new Date()).getFullYear(), (st.date || new Date()).getMonth(), 1); render(); } },
+      close,
+    };
+  }
+
   function setupSidebarToggle() {
     const btn = document.querySelector('.menu-btn'), sb = document.querySelector('.sidebar');
     if (!btn || !sb) return;
@@ -252,5 +406,5 @@
     document.addEventListener('click', (e) => { if (sb.classList.contains('open') && !sb.contains(e.target) && !btn.contains(e.target)) sb.classList.remove('open'); });
   }
 
-  window.UI = { icon, esc, api, fmtDate, relDue, fmtSize, fileType, fileItem, filePicker, initials, toast, modal, closeModal: close, confirmDialog, emptyState, requireUser, logout, exitPreview, copyText, setupSidebarToggle, config, hoursLabel, outsideHours };
+  window.UI = { icon, esc, api, fmtDate, fmtDue, relDue, fmtSize, fileType, fileItem, filePicker, initials, toast, modal, closeModal: close, confirmDialog, emptyState, requireUser, logout, exitPreview, copyText, setupSidebarToggle, config, hoursLabel, outsideHours, dateTimePicker };
 })();

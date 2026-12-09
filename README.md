@@ -345,7 +345,7 @@ All endpoints return JSON; the session is an HttpOnly cookie.
 | `POST /api/student/assignments/{id}/submit` | student | `{text_answer, files:[{name,data(base64)}]}` |
 | `GET /api/files/{assignment|submission}/{id}` | any (checked) | download a file |
 | `GET /api/teacher/overview` | teacher | dashboard numbers |
-| `GET/POST /api/teacher/assignments`, `GET/PUT/DELETE …/{id}` | teacher | manage assignments (+files) |
+| `GET/POST /api/teacher/assignments`, `GET/PUT/DELETE …/{id}` | teacher | manage assignments (+files); `due_at` empty or null = no deadline, `max_marks` empty = feedback only |
 | `GET /api/teacher/assignments/{id}/submissions`, `…/export.csv` | teacher | review + export |
 | `PUT /api/teacher/submissions/{id}/grade`, `DELETE …/{id}` | teacher | grade / remove |
 | `GET/POST /api/teacher/users`, `PUT/DELETE …/{id}` | teacher | manage students & teachers |

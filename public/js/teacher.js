@@ -1,6 +1,6 @@
 /* Teacher portal: full control over assignments, submissions, grading and accounts. */
 (async function () {
-  const { icon, esc, api, fmtDate, relDue, fmtSize, fileItem, toast, modal, closeModal, confirmDialog, emptyState } = UI;
+  const { icon, esc, api, fmtDate, fmtDue, relDue, fmtSize, fileItem, toast, modal, closeModal, confirmDialog, emptyState } = UI;
   const fmtGrade = (grade, max) => grade == null ? '' : max != null ? `${grade}/${max}` : `${grade}`;
   const user = await UI.requireUser('teacher');
   if (!user) return;
@@ -129,7 +129,7 @@
         ${items.map((a) => `<tr>
           <td><a class="strong" href="#/assignments/${a.id}">${esc(a.title)}</a><div class="dim">${esc(a.subject || 'General')}${a.max_marks != null ? ` · ${a.max_marks} marks` : ''}${a.files.length ? ` · ${a.files.length} file${a.files.length > 1 ? 's' : ''}` : ''}</div></td>
           <td>${groupLabel(a.target_group)}</td>
-          <td>${fmtDate(a.due_at)}<div class="dim">${relDue(a.due_at)}</div></td>
+          <td>${fmtDue(a.due_at)}<div class="dim">${relDue(a.due_at)}</div></td>
           <td>${statusBadge(a)}</td>
           <td><span class="strong">${a.submission_count}</span> <span class="dim">/ ${a.student_count}</span>${a.ungraded_count ? `<div class="dim" style="color:var(--warning)">${a.ungraded_count} to grade</div>` : ''}</td>
           <td class="actions">
@@ -170,7 +170,7 @@
     const a = existing || { title: '', subject: '', description: '', target_group: '', due_at: '', max_marks: null, status: 'draft', allow_late: 0, accept_submissions: 1, files: [] };
     const removeIds = new Set();
     const defaultDue = (() => { const d = new Date(Date.now() + 7 * 86400000); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${hours ? hours[1] : '23:59'}`; })();
-    const dueLocal = a.due_at ? a.due_at.slice(0, 16) : defaultDue;
+    const dueLocal = a.due_at ? a.due_at.slice(0, 16) : (existing ? '' : defaultDue);
     const knownGroup = !a.target_group || groups.includes(a.target_group);
     view.innerHTML = `
       <div class="crumb"><a href="#/assignments">Assignments</a> › ${id ? 'Edit' : 'New'}</div>
@@ -193,7 +193,7 @@
               <select name="target_select"><option value="">All students</option>${groups.map((g) => `<option value="${esc(g)}" ${g === a.target_group ? 'selected' : ''}>${esc(g)}</option>`).join('')}<option value="__custom" ${!knownGroup ? 'selected' : ''}>Other class / section…</option></select>
               <input name="target_custom" placeholder="e.g. ECE-2B" value="${knownGroup ? '' : esc(a.target_group)}" ${knownGroup ? 'hidden' : ''} style="margin-top:6px">
               <span class="hint">Students enter their class/section when signing up; it must match exactly.</span></div>
-            <div class="field"><label>Deadline *</label><input name="due_at" type="datetime-local" required value="${dueLocal}">
+            <div class="field"><label>Deadline</label><div id="due-picker"></div>
               ${hours ? `<span class="hint">The server is on ${UI.hoursLabel(hours)}. Students can only submit while it is on.</span>` : ''}
               <div class="callout warn" id="due-warn" hidden style="margin-top:8px;font-size:13px">${icon('alert')}<div>This deadline falls while the server is switched off (${UI.hoursLabel(hours)}). Students will not be able to submit near the deadline. <button type="button" class="link-btn" id="due-fix">Set it to ${hours ? hours[1] : ''}</button></div></div></div>
             <label class="check"><input type="checkbox" name="allow_late" ${a.allow_late ? 'checked' : ''}> Accept late submissions (marked as late)</label>
@@ -213,11 +213,12 @@
     sel.onchange = () => { custom.hidden = sel.value !== '__custom'; if (!custom.hidden) custom.focus(); };
     view.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => { removeIds.add(+b.dataset.rm); b.closest('.file-item').remove(); });
     const picker = UI.filePicker(document.getElementById('picker'));
-    const dueInput = form.due_at, dueWarn = document.getElementById('due-warn');
-    const checkDue = () => { dueWarn.hidden = !UI.outsideHours(dueInput.value, hours); };
-    dueInput.addEventListener('input', checkDue); checkDue();
+    const due = UI.dateTimePicker(document.getElementById('due-picker'), { name: 'due_at', value: dueLocal, hours });
+    const dueWarn = document.getElementById('due-warn');
+    const checkDue = () => { dueWarn.hidden = !UI.outsideHours(due.value, hours); };
+    due.input.addEventListener('input', checkDue); checkDue();
     const fix = document.getElementById('due-fix');
-    if (fix) fix.onclick = () => { if (dueInput.value) { dueInput.value = dueInput.value.slice(0, 11) + hours[1]; checkDue(); } };
+    if (fix) fix.onclick = () => { if (due.value) due.value = due.value.slice(0, 11) + hours[1]; };
     form.onsubmit = async (e) => {
       e.preventDefault();
       const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
@@ -254,7 +255,7 @@
         <div><h1>${esc(a.title)}</h1>
           <div class="meta-row" style="margin-top:8px">
             <span>${statusBadge(full)}</span><span>${icon('users')}${a.target_group ? esc(a.target_group) : 'All students'}</span>
-            <span>${icon('calendar')}Due ${fmtDate(a.due_at)} · ${relDue(a.due_at)}</span><span>${icon('star')}${a.max_marks != null ? `${a.max_marks} marks` : 'No marks · feedback only'}</span>
+            <span>${icon('calendar')}${a.due_at ? `Due ${fmtDate(a.due_at)} · ${relDue(a.due_at)}` : 'No deadline'}</span><span>${icon('star')}${a.max_marks != null ? `${a.max_marks} marks` : 'No marks · feedback only'}</span>
             ${full.files.length ? `<span>${icon('file')}${full.files.length} attachment${full.files.length > 1 ? 's' : ''}</span>` : ''}
           </div></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -327,7 +328,7 @@
       ${items.length ? `<div class="cards">${items.map((a) => `<a class="card a-card" href="#/assignments/${a.id}/submitted">
         <div class="top"><span class="subject">${esc(a.subject || 'General')}</span><span class="badge submitted">${a.ungraded_count} to grade</span></div>
         <h3>${esc(a.title)}</h3><p class="desc">${a.submission_count} of ${a.student_count} submitted · ${groupLabel(a.target_group)}</p>
-        <div class="foot"><span>${icon('calendar')}${fmtDate(a.due_at)}</span><span>${relDue(a.due_at)}</span></div></a>`).join('')}</div>`
+        <div class="foot"><span>${icon('calendar')}${fmtDue(a.due_at)}</span><span>${a.due_at ? relDue(a.due_at) : ''}</span></div></a>`).join('')}</div>`
       : emptyState('checkCircle', 'All caught up', 'Every submission has been graded.')}`;
   }
 

@@ -1,6 +1,6 @@
 /* Student portal: read-only view of published assignments + submit work. */
 (async function () {
-  const { icon, esc, api, fmtDate, relDue, fmtSize, fileItem, toast, emptyState } = UI;
+  const { icon, esc, api, fmtDate, fmtDue, relDue, fmtSize, fileItem, toast, emptyState } = UI;
   const user = await UI.requireUser('student');
   if (!user) return;
 
@@ -47,14 +47,13 @@
   const badge = (s) => `<span class="badge ${s}">${{ pending: 'Pending', submitted: 'Submitted', graded: 'Graded', overdue: 'Overdue' }[s] || s}</span>`;
 
   function card(a) {
-    const due = new Date(a.due_at);
-    const soon = a.state === 'pending' && due - Date.now() < 2 * 86400000;
+    const soon = a.state === 'pending' && !!a.due_at && new Date(a.due_at) - Date.now() < 2 * 86400000;
     return `<a class="card a-card" href="#/assignment/${a.id}">
       <div class="top"><span class="subject">${esc(a.subject || 'General')}</span>${badge(a.state)}</div>
       <h3>${esc(a.title)}</h3>
       <p class="desc">${esc(a.description || 'No description provided.')}</p>
       <div class="foot">
-        <span style="${soon ? 'color:var(--danger);font-weight:600' : ''}">${icon('calendar')}${fmtDate(a.due_at)}</span>
+        <span style="${soon ? 'color:var(--danger);font-weight:600' : ''}">${icon('calendar')}${fmtDue(a.due_at)}</span>
         <span>${a.files.length ? `${icon('file')}${a.files.length} file${a.files.length > 1 ? 's' : ''}` : ''}${a.grade != null ? `${icon('star')}${a.grade}${a.max_marks != null ? '/' + a.max_marks : ''}` : ''}</span>
       </div></a>`;
   }
@@ -63,7 +62,8 @@
   function renderDashboard() {
     paintNav('dashboard');
     const by = (s) => state.assignments.filter((a) => a.state === s);
-    const pending = by('pending').sort((a, b) => new Date(a.due_at) - new Date(b.due_at));
+    const dueKey = (a) => (a.due_at ? new Date(a.due_at).getTime() : Infinity);
+    const pending = by('pending').sort((a, b) => dueKey(a) - dueKey(b));
     const recentGraded = by('graded').sort((a, b) => new Date(b.graded_at) - new Date(a.graded_at)).slice(0, 4);
     const hour = new Date().getHours();
     const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -122,7 +122,9 @@
         ? `<div class="callout ok">${icon('checkCircle')}<div><strong>Submitted</strong> on ${fmtDate(a.submitted_at)}${a.is_late ? ' (late)' : ''}. ${a.can_submit ? 'You can resubmit until the deadline; the new submission replaces the old one.' : 'Waiting for your teacher to grade it.'}</div></div>`
         : a.state === 'overdue'
           ? `<div class="callout bad">${icon('alert')}<div><strong>Deadline passed</strong> on ${fmtDate(a.due_at)}. ${a.can_submit ? 'Late submissions are still accepted and will be marked late.' : 'Late submissions are not accepted.'}</div></div>`
-          : `<div class="callout info">${icon('clock')}<div><strong>${relDue(a.due_at)}</strong> · deadline ${fmtDate(a.due_at)}</div></div>${offHoursNote}`;
+          : a.due_at
+            ? `<div class="callout info">${icon('clock')}<div><strong>${relDue(a.due_at)}</strong> · deadline ${fmtDate(a.due_at)}</div></div>${offHoursNote}`
+            : `<div class="callout info">${icon('clock')}<div><strong>No deadline</strong> · submit whenever you are ready${hours ? ` (DocVault is on ${UI.hoursLabel(hours)})` : ''}.</div></div>`;
 
     view.innerHTML = `
       <div class="crumb"><a href="#/assignments">Assignments</a> › <span>${esc(a.subject || 'General')}</span></div>
@@ -131,7 +133,7 @@
           <div class="meta-row" style="margin-top:8px">
             <span>${icon('tag')}${esc(a.subject || 'General')}</span>
             <span>${icon('users')}${a.target_group ? esc(a.target_group) : 'All students'}</span>
-            <span>${icon('calendar')}Due ${fmtDate(a.due_at)}</span>
+            <span>${icon('calendar')}${a.due_at ? `Due ${fmtDate(a.due_at)}` : 'No deadline'}</span>
             ${a.max_marks != null ? `<span>${icon('star')}${a.max_marks} marks</span>` : ''}
           </div></div>
         ${badge(a.state)}
@@ -169,7 +171,7 @@
       </div>`;
 
     document.getElementById('copy-desc').onclick = () => {
-      const text = `${a.title}\nSubject: ${a.subject || 'General'}\nDue: ${fmtDate(a.due_at)}${a.max_marks != null ? `\nMax marks: ${a.max_marks}` : ''}\n\n${a.description}`;
+      const text = `${a.title}\nSubject: ${a.subject || 'General'}\nDue: ${fmtDue(a.due_at)}${a.max_marks != null ? `\nMax marks: ${a.max_marks}` : ''}\n\n${a.description}`;
       UI.copyText(text).then(() => toast('Instructions copied to clipboard', 'ok')).catch(() => toast('Could not copy', 'bad'));
     };
     const form = document.getElementById('submit-form');

@@ -28,7 +28,8 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
   const nowIso = () => iso(new Date());
-  const isPast = (s) => { const d = new Date(s); return !isNaN(d) && d < new Date(); };
+  const isPast = (s) => { if (!s) return false; const d = new Date(s); return !isNaN(d) && d < new Date(); };   // no deadline = never past
+  const byDue = (x, y) => (x.due_at == null) - (y.due_at == null) || cmp(x.due_at, y.due_at);   // no deadline last
   function fromNow(days, hours = 0) { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(d.getHours() + hours); d.setSeconds(0, 0); return iso(d); }
   function dueIn(days) { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(23, 59, 0, 0); return iso(d).slice(0, 16); }
   const cmp = (a, b) => { a = a == null ? '' : a; b = b == null ? '' : b; return a < b ? -1 : a > b ? 1 : 0; };
@@ -264,7 +265,7 @@
   function studentAssignments(db, user, onlyId) {
     let items = db.assignments.filter((a) => a.status === 'published' && (a.target_group === '' || a.target_group === user.group_name));
     if (onlyId != null) items = items.filter((a) => a.id === onlyId);
-    return sortBy(items, 'due_at').map((a) => {
+    return sortBy(items, byDue).map((a) => {
       const s = db.submissions.find((x) => x.assignment_id === a.id && x.student_id === user.id) || null;
       const out = { id: a.id, title: a.title, subject: a.subject, description: a.description, target_group: a.target_group, due_at: a.due_at, max_marks: a.max_marks,
         allow_late: a.allow_late, accept_submissions: a.accept_submissions, created_at: a.created_at, updated_at: a.updated_at,
@@ -311,7 +312,7 @@
   /* ---------- teacher: assignments ---------- */
   function teacherRows(db, filter) {
     let items = db.assignments.filter(filter || (() => true));
-    items = sortBy(items, (x, y) => -cmp(x.status, y.status), 'due_at');
+    items = sortBy(items, (x, y) => -cmp(x.status, y.status), byDue);
     return items.map((a) => {
       const subs = db.submissions.filter((s) => s.assignment_id === a.id);
       const creator = findUser(db, a.created_by);
@@ -333,7 +334,7 @@
       const a = db.assignments.find((x) => x.id === s.assignment_id) || {}; const u = findUser(db, s.student_id) || {};
       return { id: s.id, submitted_at: s.submitted_at, is_late: s.is_late, grade: s.grade, assignment_id: a.id, title: a.title, max_marks: a.max_marks, student_name: u.name, roll_no: u.roll_no, group_name: u.group_name };
     });
-    const upcoming = teacherRows(db, (a) => a.status === 'published' && a.due_at >= now).slice(0, 5);
+    const upcoming = teacherRows(db, (a) => a.status === 'published' && a.due_at && a.due_at >= now).slice(0, 5);
     return { stats, recent_submissions: recent, upcoming };
   }
   const apiTeacherAssignments = ({ db }) => ({ assignments: teacherRows(db) });
@@ -343,8 +344,9 @@
     return { assignment: rows[0] };
   }
   function parseAssignment(body) {
-    require(body, 'title', 'due_at');
-    if (isNaN(new Date(body.due_at))) throw new ApiError(400, 'Due date is not valid.');
+    require(body, 'title');
+    const due = String(body.due_at || '').trim();
+    if (due && isNaN(new Date(due))) throw new ApiError(400, 'Due date is not valid.');
     const raw = body.max_marks;
     let maxMarks = null;
     if (!(raw == null || String(raw).trim() === '')) {
@@ -355,7 +357,7 @@
     const status = body.status || 'draft';
     if (!['draft', 'published'].includes(status)) throw new ApiError(400, 'Status must be draft or published.');
     return { title: String(body.title).trim().slice(0, 200), subject: String(body.subject || '').trim().slice(0, 100), description: String(body.description || '').trim(),
-      target_group: String(body.target_group || '').trim().toUpperCase().slice(0, 50), due_at: String(body.due_at).slice(0, 16), max_marks: maxMarks, status,
+      target_group: String(body.target_group || '').trim().toUpperCase().slice(0, 50), due_at: due ? due.slice(0, 16) : null, max_marks: maxMarks, status,
       allow_late: body.allow_late ? 1 : 0, accept_submissions: body.accept_submissions === false ? 0 : 1 };
   }
   function addFiles(db, aid, files) {
