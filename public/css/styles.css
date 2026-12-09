@@ -133,6 +133,11 @@ button { cursor: pointer; }
 .chip:hover { border-color: var(--border-hover); }
 .chip.active { background: var(--primary); border-color: var(--primary); color: #fff; }
 .chip .n { opacity: .75; margin-left: 4px; font-size: 12px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; line-height: 1.4; }
+.chip:hover { text-decoration: none; }
+.chip svg { width: 14px; height: 14px; flex: none; }
+.chip.chip-link { margin-left: auto; color: var(--primary); border-style: dashed; border-color: var(--primary-border); background: transparent; }
+.chip.chip-link:hover { background: var(--primary-light); border-color: var(--primary); }
 .chips .right { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 13px; }
 
 /* ---------- Cards / stats ---------- */
