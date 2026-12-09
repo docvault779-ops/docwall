@@ -76,6 +76,13 @@ Switching the PC off in the evening is safe: everything is saved as it happens, 
 morning DocVault checks the database and keeps a dated copy in the data folder's `backups`.
 Set deadlines within server hours; DocVault suggests the closing time and warns otherwise.
 
+**HTTPS (optional, needs IT).** Ask IT for a name such as `docvault.college.edu` pointing to the
+PC and a certificate for it as two PEM files. Save them as `cert.pem` and `key.pem` in a `certs`
+folder inside the data folder (for example `D:\DocVault-data\certs\`) and restart DocVault.
+The links become `https://docvault.college.edu:8080` (students) and `:8081` (teachers); old
+`http://` links redirect automatically. The README section "HTTPS on the department PC" has the
+details.
+
 ---
 
 ## Part 3 – Deploy on the college server

@@ -132,7 +132,9 @@ If the code leaks, change it in Settings and delete any unknown teacher under **
 | `DOCWALL_TEACHER_SIGNUP` | `1` | Initial value of the "teachers may sign up with the access code" switch. Teachers change it later in **Settings**. |
 | `DOCWALL_TEACHER_CODE` | `DV-TEACHER-2026` | Initial teacher access code (first run only), printed at every start. Teachers change it later in **Settings**. |
 | `DOCWALL_ALLOWED_EMAIL_DOMAINS` | `gmail.com` | Initial list of email domains accepted for student requests (comma separated, empty = any). Teachers change it later in **Settings**. |
-| `DOCWALL_SECURE_COOKIE` | `0` | Set to `1` when the site is served over HTTPS. |
+| `DOCWALL_CERT` / `DOCWALL_KEY` | *(unset)* | Certificate and private key (PEM) to serve both portals over HTTPS. Alternatively put `cert.pem` + `key.pem` (or Let's Encrypt `fullchain.pem` + `privkey.pem`) in `<data>/certs`. |
+| `DOCWALL_KEY_PASSWORD` | *(unset)* | Password of the private key, if it has one. |
+| `DOCWALL_SECURE_COOKIE` | `0` | Set to `1` when a proxy in front (Nginx) provides HTTPS. Automatic when DocVault serves HTTPS itself. |
 | `DOCWALL_COLLEGE_NAME` | `DocVault College Portal` | Shown in the browser tab on the landing page. |
 | `DOCWALL_OPEN_HOURS` | `09:00-17:00` | Initial server hours: shown on the login pages, used as the default deadline time and to warn about deadlines while the server is off. Empty = always on. Teachers change it later in **Settings**. |
 | `DOCWALL_BACKUP_KEEP` | `30` | How many daily database copies to keep in `data/backups`. |
@@ -247,6 +249,28 @@ Just run `python3 server.py` in a terminal or a `screen`/`tmux` session (on Wind
 double-click `Start DocVault.bat` or run `py server.py`). Students open `http://<server-ip>:8080`, teachers open `http://<server-ip>:8081`.
 Set `DOCWALL_DATA` to a folder you own.
 
+### HTTPS on the department PC (built in)
+
+DocVault serves HTTPS itself as soon as it finds a certificate; no Nginx or extra software.
+
+1. Ask IT for a name under the college domain that points to the PC's reserved IP (for
+   example `docvault.college.edu`) and a certificate for that name, as two **PEM** files: the
+   certificate (ideally the full chain) and the private key. A free Let's Encrypt certificate
+   issued with a DNS challenge works even though the PC is only reachable on campus. If IT
+   gives a `.pfx` file, they can convert it:
+   `openssl pkcs12 -in docvault.pfx -nokeys -out cert.pem` and
+   `openssl pkcs12 -in docvault.pfx -nocerts -nodes -out key.pem`.
+2. Put the two files in the `certs` folder inside the data folder as `cert.pem` and `key.pem`
+   (for example `D:\DocVault-data\certs\`), or point `DOCWALL_CERT` / `DOCWALL_KEY` at them.
+3. Restart DocVault. It prints `HTTPS on`, the names the certificate covers, and its expiry
+   date (with a warning two weeks before it runs out).
+
+Both portals then use `https://` on the same ports: `https://docvault.college.edu:8080` for
+students and `:8081` for teachers. Old `http://` links are redirected to `https://`
+automatically, and login cookies are marked Secure. People must use the name on the
+certificate, not the IP address, or the browser shows a warning. Self-signed certificates
+work technically, but every visitor gets a full-page warning, so avoid them.
+
 ### Running only during working hours (e.g. a department PC on 9:00 to 17:00)
 
 DocVault does not need to run 24/7. Switch the PC on in the morning and off in the evening:
@@ -333,4 +357,4 @@ All endpoints return JSON; the session is an HttpOnly cookie.
 * Uploaded files are stored under random names and served with `Content-Disposition: attachment`,
   so nothing a student uploads can run in another user's browser.
 * Role checks live on the server for every route.
-* Serve over HTTPS in production and set `DOCWALL_SECURE_COOKIE=1`.
+* Serve over HTTPS in production: put a certificate in `<data>/certs` (built-in HTTPS), or use Nginx and set `DOCWALL_SECURE_COOKIE=1`.

@@ -24,6 +24,7 @@ import re
 import secrets
 import signal
 import socket
+import ssl
 import sqlite3
 import sys
 import threading
@@ -55,7 +56,28 @@ MAX_BODY_BYTES = int(os.environ.get("DOCWALL_MAX_UPLOAD_MB", "25")) * 1024 * 102
 SESSION_DAYS = int(os.environ.get("DOCWALL_SESSION_DAYS", "7"))
 ALLOW_STUDENT_SIGNUP = os.environ.get("DOCWALL_STUDENT_SIGNUP", "1") != "0"      # initial value; teachers can change it in Settings
 ALLOWED_EMAIL_DOMAINS = os.environ.get("DOCWALL_ALLOWED_EMAIL_DOMAINS", "gmail.com")  # initial value; comma separated, '' = any
-SECURE_COOKIE = os.environ.get("DOCWALL_SECURE_COOKIE", "0") == "1"
+# HTTPS: give a certificate and its private key (PEM files) and both portals are served over
+# https on the same ports. Either set DOCWALL_CERT / DOCWALL_KEY, or put the files in
+# <data>/certs as cert.pem + key.pem (or fullchain.pem + privkey.pem from Let's Encrypt).
+CERT_DIR = os.path.join(DATA_DIR, "certs")
+
+
+def find_certificate():
+    cert, key = os.environ.get("DOCWALL_CERT", "").strip(), os.environ.get("DOCWALL_KEY", "").strip()
+    if cert or key:
+        return (cert, key) if cert and key else (None, None)
+    for c, k in (("fullchain.pem", "privkey.pem"), ("cert.pem", "key.pem")):
+        cp, kp = os.path.join(CERT_DIR, c), os.path.join(CERT_DIR, k)
+        if os.path.exists(cp) and os.path.exists(kp):
+            return cp, kp
+    return None, None
+
+
+CERT_FILE, KEY_FILE = find_certificate()
+HTTPS = bool(CERT_FILE)
+SCHEME = "https" if HTTPS else "http"
+# Cookies are marked Secure automatically under HTTPS (or when a proxy in front provides it).
+SECURE_COOKIE = HTTPS or os.environ.get("DOCWALL_SECURE_COOKIE", "0") == "1"
 COLLEGE_NAME = os.environ.get("DOCWALL_COLLEGE_NAME", "DocVault College Portal")
 # The college PC that runs DocVault is usually on only during working hours. These hours are
 # shown on the login pages and used to warn teachers about deadlines while the server is off.
@@ -1359,13 +1381,98 @@ def lan_addresses():
     return [ip for ip in found if not ip.startswith("127.")]
 
 
+def make_tls_context():
+    """Load the certificate, or stop with a plain explanation if the files are wrong."""
+    if os.environ.get("DOCWALL_CERT") and not CERT_FILE:
+        sys.exit("HTTPS: set both DOCWALL_CERT and DOCWALL_KEY (certificate and private key files).")
+    ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        ctx.load_cert_chain(CERT_FILE, KEY_FILE, password=os.environ.get("DOCWALL_KEY_PASSWORD") or None)
+    except (OSError, ssl.SSLError) as e:
+        sys.exit(f"HTTPS: could not load the certificate ({e}).\n"
+                 f"  Certificate: {CERT_FILE}\n  Key: {KEY_FILE}\n"
+                 "  Both must be PEM files (text starting with -----BEGIN). Remove them to run on plain http.")
+    return ctx
+
+
+def describe_certificate():
+    """Print the names the certificate covers and warn before it expires (best effort)."""
+    try:
+        info = ssl._ssl._test_decode_cert(CERT_FILE)
+    except Exception:
+        return
+    names = [v for k, v in info.get("subjectAltName", ()) if k in ("DNS", "IP Address")]
+    if names:
+        print(f"  Certificate is for: {', '.join(names)}  (people must use this name in the address, not another IP)")
+    try:
+        expires = datetime.fromtimestamp(ssl.cert_time_to_seconds(info["notAfter"]))
+        days = (expires - datetime.now()).days
+        if days < 0:
+            print(f"  [warning] The certificate EXPIRED on {expires:%Y-%m-%d}. Browsers will refuse it; ask IT for a new one.")
+        elif days <= 14:
+            print(f"  [warning] The certificate expires in {days} days ({expires:%Y-%m-%d}). Ask IT to renew it.")
+        else:
+            print(f"  Certificate valid until {expires:%Y-%m-%d}")
+    except Exception:
+        pass
+
+
 class PortalServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, portal):
+    def __init__(self, addr, portal, tls=None):
         self.portal = portal
+        self.tls = tls
         super().__init__(addr, DocVaultHandler)
+
+    def finish_request(self, request, client_address):
+        # Runs in the request's own thread, so a slow visitor never holds up anyone else.
+        if not self.tls:
+            return super().finish_request(request, client_address)
+        request.settimeout(30)
+        try:
+            first = request.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return
+        if not first:
+            return
+        if first != b"\x16":            # not a TLS handshake: someone used an old http:// link
+            return self.redirect_to_https(request)
+        try:
+            tls_sock = self.tls.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return
+        try:
+            super().finish_request(tls_sock, client_address)
+        finally:
+            try:
+                tls_sock.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def redirect_to_https(sock):
+        try:
+            head = sock.recv(8192).decode("latin-1")
+            line = head.split("\r\n", 1)[0].split(" ")
+            path = line[1] if len(line) > 1 and line[1].startswith("/") else "/"
+            host = next((h.split(":", 1)[1].strip() for h in head.split("\r\n")[1:] if h.lower().startswith("host:")), "")
+            if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", host):
+                return
+            location = f"https://{host}{path}".replace("\r", "").replace("\n", "")
+            sock.sendall(f"HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\n"
+                         "Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
+        except OSError:
+            pass
+
+    def handle_error(self, request, client_address):
+        # Someone typed http:// on the https port, or a browser dropped the connection: not worth a traceback.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ssl.SSLError, ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def main():
@@ -1385,28 +1492,32 @@ def main():
     if teacher_count == 0:
         print("No teacher account yet: open the teacher portal, choose 'Create a teacher account' and use the code above.")
     shown_host = "localhost" if HOST in ("0.0.0.0", "::", "") else HOST
+    tls = make_tls_context() if HTTPS else None
+    if HTTPS:
+        print(f"HTTPS on   (certificate: {CERT_FILE})")
+        describe_certificate()
     try:
         if STUDENT_PORT == TEACHER_PORT:
-            servers = [PortalServer((HOST, STUDENT_PORT), "both")]
+            servers = [PortalServer((HOST, STUDENT_PORT), "both", tls)]
         else:
-            servers = [PortalServer((HOST, STUDENT_PORT), "student"), PortalServer((HOST, TEACHER_PORT), "teacher")]
+            servers = [PortalServer((HOST, STUDENT_PORT), "student", tls), PortalServer((HOST, TEACHER_PORT), "teacher", tls)]
     except OSError as e:
         sys.exit(f"Could not open a port ({e}). Is another DocVault already running? "
                  f"Change DOCWALL_STUDENT_PORT / DOCWALL_TEACHER_PORT if needed.")
     if STUDENT_PORT == TEACHER_PORT:
-        print(f"DocVault (combined portal) running on http://{shown_host}:{STUDENT_PORT}  (data dir: {DATA_DIR})")
-        print(f"  Student login : http://{shown_host}:{STUDENT_PORT}/student/login")
-        print(f"  Teacher login : http://{shown_host}:{STUDENT_PORT}/teacher/login")
+        print(f"DocVault (combined portal) running on {SCHEME}://{shown_host}:{STUDENT_PORT}  (data dir: {DATA_DIR})")
+        print(f"  Student login : {SCHEME}://{shown_host}:{STUDENT_PORT}/student/login")
+        print(f"  Teacher login : {SCHEME}://{shown_host}:{STUDENT_PORT}/teacher/login")
     else:
         print(f"DocVault running (data dir: {DATA_DIR})")
-        print(f"  Student portal : http://{shown_host}:{STUDENT_PORT}   (students only; no teacher login here)")
-        print(f"  Teacher portal : http://{shown_host}:{TEACHER_PORT}   (teacher login, student login, student preview)")
+        print(f"  Student portal : {SCHEME}://{shown_host}:{STUDENT_PORT}   (students only; no teacher login here)")
+        print(f"  Teacher portal : {SCHEME}://{shown_host}:{TEACHER_PORT}   (teacher login, student login, student preview)")
     if shown_host == "localhost":
         for ip in lan_addresses():
             if STUDENT_PORT == TEACHER_PORT:
-                print(f"  From other computers on the network : http://{ip}:{STUDENT_PORT}")
+                print(f"  From other computers on the network : {SCHEME}://{ip}:{STUDENT_PORT}")
             else:
-                print(f"  From other computers : students http://{ip}:{STUDENT_PORT}   teachers http://{ip}:{TEACHER_PORT}")
+                print(f"  From other computers : students {SCHEME}://{ip}:{STUDENT_PORT}   teachers {SCHEME}://{ip}:{TEACHER_PORT}")
     print(f"Server hours (shown to users) : {hours[0]}-{hours[1]}" if hours else "Server hours : always on")
     print("Close this window (or press Ctrl+C) to stop. Switching the PC off is also safe.")
     keep_pc_awake()
