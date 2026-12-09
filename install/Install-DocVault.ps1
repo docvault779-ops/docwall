@@ -5,7 +5,9 @@
 #   2. downloads the latest DocVault code from GitHub into %LOCALAPPDATA%\DocVault
 #      (keeping the data folder of an earlier install),
 #   3. puts a "DocVault" shortcut on the desktop,
-#   4. starts the server and opens the teacher portal in the browser.
+#   4. asks where to keep the assignments (e.g. a large D: drive) and whether to start
+#      DocVault automatically whenever Windows starts (for the department server PC),
+#   5. starts the server and opens the teacher portal in the browser.
 # Nothing here needs administrator rights.
 
 $ErrorActionPreference = 'Stop'
@@ -112,7 +114,46 @@ try {
     $lnk.Save()
     Say "Added a DocVault shortcut to the desktop."
 
-    # 4. Start it
+    # 4. Server PC options
+    Write-Host ""
+    $currentData = [Environment]::GetEnvironmentVariable('DOCWALL_DATA', 'User')
+    $defaultData = if ($currentData) { $currentData } else { Join-Path $Dest 'data' }
+    Write-Host "Where should assignments and uploaded files be stored?"
+    Write-Host "  Press Enter to use: $defaultData"
+    Write-Host "  Or type a folder on the big storage drive, for example D:\DocVault-data"
+    $answer = (Read-Host "Folder").Trim().Trim('"')
+    if ($answer -and $answer -ne $defaultData) {
+        New-Item -ItemType Directory -Path $answer -Force | Out-Null
+        $oldData = if ($currentData) { $currentData } else { Join-Path $Dest 'data' }
+        if ((Test-Path (Join-Path $oldData 'docwall.db')) -and -not (Test-Path (Join-Path $answer 'docwall.db'))) {
+            Say "Copying the existing assignments and accounts to $answer ..."
+            Get-ChildItem -Path $oldData -Force | Copy-Item -Destination $answer -Recurse -Force
+        }
+        [Environment]::SetEnvironmentVariable('DOCWALL_DATA', $answer, 'User')
+        $env:DOCWALL_DATA = $answer
+        Say "Data will be stored in $answer"
+    } elseif ($currentData) {
+        $env:DOCWALL_DATA = $currentData
+    }
+
+    Write-Host ""
+    $auto = (Read-Host "Is this the department server PC? Start DocVault automatically when Windows starts? [Y/n]").Trim()
+    $startupLnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'DocVault.lnk'
+    if ($auto -eq '' -or $auto -match '^[Yy]') {
+        $s2 = $shell.CreateShortcut($startupLnk)
+        $s2.TargetPath = Join-Path $Dest 'Start DocVault.bat'
+        $s2.WorkingDirectory = $Dest
+        $s2.WindowStyle = 7   # start minimised
+        $s2.Description = 'Start the DocVault portals when Windows starts'
+        $s2.IconLocation = '%SystemRoot%\System32\shell32.dll,21'
+        $s2.Save()
+        Say "DocVault will start by itself every time this PC is switched on and signed in."
+    } elseif (Test-Path $startupLnk) {
+        Remove-Item $startupLnk -Force
+        Say "Automatic start turned off."
+    }
+
+    # 5. Start it
     Say "Starting DocVault..."
     Start-Process -FilePath (Join-Path $Dest 'Start DocVault.bat') -WorkingDirectory $Dest
     Start-Sleep -Seconds 3
@@ -125,7 +166,8 @@ try {
     Write-Host "  Teacher access code : DV-TEACHER-2026  (change it under Settings)"
     Write-Host ""
     Write-Host "If Windows asks whether to allow Python through the firewall, click Allow."
-    Write-Host "Next time, double-click the DocVault icon on the desktop to start it."
+    Write-Host "Switching the PC off in the evening is safe; DocVault saves everything as it goes."
+    Write-Host "To start it by hand, double-click the DocVault icon on the desktop."
 }
 catch {
     Write-Host ""

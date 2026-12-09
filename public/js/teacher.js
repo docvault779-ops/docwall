@@ -165,10 +165,11 @@
   async function renderForm(id) {
     paintNav('assignments');
     view.innerHTML = '<div class="loading">Loading…</div>';
-    const [{ groups }, existing] = await Promise.all([api('GET', '/api/teacher/groups'), id ? api('GET', `/api/teacher/assignments/${id}`).then((r) => r.assignment) : null]);
+    const [{ groups }, existing, cfg] = await Promise.all([api('GET', '/api/teacher/groups'), id ? api('GET', `/api/teacher/assignments/${id}`).then((r) => r.assignment) : null, UI.config()]);
+    const hours = cfg.open_hours;
     const a = existing || { title: '', subject: '', description: '', target_group: '', due_at: '', max_marks: null, status: 'draft', allow_late: 0, accept_submissions: 1, files: [] };
     const removeIds = new Set();
-    const defaultDue = (() => { const d = new Date(Date.now() + 7 * 86400000); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T23:59`; })();
+    const defaultDue = (() => { const d = new Date(Date.now() + 7 * 86400000); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${hours ? hours[1] : '23:59'}`; })();
     const dueLocal = a.due_at ? a.due_at.slice(0, 16) : defaultDue;
     const knownGroup = !a.target_group || groups.includes(a.target_group);
     view.innerHTML = `
@@ -192,7 +193,9 @@
               <select name="target_select"><option value="">All students</option>${groups.map((g) => `<option value="${esc(g)}" ${g === a.target_group ? 'selected' : ''}>${esc(g)}</option>`).join('')}<option value="__custom" ${!knownGroup ? 'selected' : ''}>Other class / section…</option></select>
               <input name="target_custom" placeholder="e.g. ECE-2B" value="${knownGroup ? '' : esc(a.target_group)}" ${knownGroup ? 'hidden' : ''} style="margin-top:6px">
               <span class="hint">Students enter their class/section when signing up; it must match exactly.</span></div>
-            <div class="field"><label>Deadline *</label><input name="due_at" type="datetime-local" required value="${dueLocal}"></div>
+            <div class="field"><label>Deadline *</label><input name="due_at" type="datetime-local" required value="${dueLocal}">
+              ${hours ? `<span class="hint">The server is on ${UI.hoursLabel(hours)}. Students can only submit while it is on.</span>` : ''}
+              <div class="callout warn" id="due-warn" hidden style="margin-top:8px;font-size:13px">${icon('alert')}<div>This deadline falls while the server is switched off (${UI.hoursLabel(hours)}). Students will not be able to submit near the deadline. <button type="button" class="link-btn" id="due-fix">Set it to ${hours ? hours[1] : ''}</button></div></div></div>
             <label class="check"><input type="checkbox" name="allow_late" ${a.allow_late ? 'checked' : ''}> Accept late submissions (marked as late)</label>
             <label class="check"><input type="checkbox" name="accept_submissions" ${a.accept_submissions ? 'checked' : ''}> Submissions open</label>
             <div class="field"><label>Visibility</label>
@@ -210,6 +213,11 @@
     sel.onchange = () => { custom.hidden = sel.value !== '__custom'; if (!custom.hidden) custom.focus(); };
     view.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => { removeIds.add(+b.dataset.rm); b.closest('.file-item').remove(); });
     const picker = UI.filePicker(document.getElementById('picker'));
+    const dueInput = form.due_at, dueWarn = document.getElementById('due-warn');
+    const checkDue = () => { dueWarn.hidden = !UI.outsideHours(dueInput.value, hours); };
+    dueInput.addEventListener('input', checkDue); checkDue();
+    const fix = document.getElementById('due-fix');
+    if (fix) fix.onclick = () => { if (dueInput.value) { dueInput.value = dueInput.value.slice(0, 11) + hours[1]; checkDue(); } };
     form.onsubmit = async (e) => {
       e.preventDefault();
       const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
@@ -395,7 +403,7 @@
     view.innerHTML = '<div class="loading">Loading…</div>';
     const { settings } = await api('GET', '/api/teacher/settings');
     view.innerHTML = `
-      <div class="page-head"><div><h1>${icon('settings')} Settings</h1><p class="sub">Who can join, and the teacher access code. Changes apply immediately for everyone.</p></div></div>
+      <div class="page-head"><div><h1>${icon('settings')} Settings</h1><p class="sub">Who can join, the teacher access code and server hours. Changes apply immediately for everyone.</p></div></div>
       <div class="detail">
         <form class="card card-pad" id="st-form">
           <h3 style="font-size:15px;margin-bottom:12px">Who can request an account</h3>
@@ -407,6 +415,7 @@
             <div style="display:flex;gap:8px"><input id="st-code" name="teacher_code" value="${esc(settings.teacher_code)}" placeholder="DV-XXXX-XXXX" style="flex:1;font-family:ui-monospace,Menlo,monospace;letter-spacing:.5px"><button class="btn" type="button" id="st-copy" title="Copy code">${icon('copy')} Copy</button></div>
             <span class="hint">Give this code only to teachers. Change it any time (old codes stop working at once). Leaving it empty lets <strong>anyone</strong> sign up as a teacher, so keep one set.</span></div>
           <div class="field"><label for="st-domains">Accepted email domains</label><input id="st-domains" name="allowed_email_domains" value="${esc(settings.allowed_email_domains.join(', '))}" placeholder="gmail.com"><span class="hint">Comma separated, e.g. <code>gmail.com, college.edu</code>. Leave empty to accept any email address.</span></div>
+          <div class="field"><label for="st-hours">Server hours</label><input id="st-hours" name="open_hours" value="${esc(settings.open_hours)}" placeholder="09:00-17:00" style="max-width:200px"><span class="hint">When the server PC is switched on, e.g. <code>09:00-17:00</code>. Shown on the login pages; new deadlines default to the closing time and you are warned about deadlines outside these hours. Leave empty if the server runs all the time.</span></div>
           <button class="btn btn-primary" type="submit">${icon('check')} Save settings</button>
         </form>
         <div class="card card-pad">
@@ -425,8 +434,8 @@
       e.preventDefault();
       const fd = new FormData(e.target);
       try {
-        await api('PUT', '/api/teacher/settings', { student_signup: fd.get('student_signup') === 'on', teacher_signup: fd.get('teacher_signup') === 'on', allowed_email_domains: fd.get('allowed_email_domains'), teacher_code: fd.get('teacher_code') });
-        toast('Settings saved', 'ok');
+        await api('PUT', '/api/teacher/settings', { student_signup: fd.get('student_signup') === 'on', teacher_signup: fd.get('teacher_signup') === 'on', allowed_email_domains: fd.get('allowed_email_domains'), teacher_code: fd.get('teacher_code'), open_hours: fd.get('open_hours') });
+        toast('Settings saved', 'ok'); setTimeout(() => location.reload(), 600);
       } catch (ex) { toast(ex.message, 'bad'); }
     };
     document.getElementById('st-copy').onclick = () => UI.copyText(document.getElementById('st-code').value).then(() => toast('Code copied', 'ok')).catch(() => toast('Could not copy', 'bad'));

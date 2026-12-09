@@ -112,6 +112,9 @@
     let a;
     try { ({ assignment: a } = await api('GET', `/api/student/assignments/${id}`)); }
     catch (e) { view.innerHTML = emptyState('alert', 'Assignment not available', e.message); return; }
+    const { open_hours: hours } = await UI.config();
+    const offHoursNote = a.can_submit && a.state !== 'graded' && UI.outsideHours(a.due_at, hours)
+      ? `<div class="callout warn" style="margin-top:10px">${icon('clock')}<div>DocVault is only on from ${UI.hoursLabel(hours)}. Submit before ${hours[1]} on the last day; the server is off at the deadline time.</div></div>` : '';
 
     const statusCallout = a.state === 'graded'
       ? `<div class="callout ok">${icon('star')}<div><strong>${a.grade != null ? `Graded: ${a.grade}${a.max_marks != null ? ` / ${a.max_marks}` : ''}` : 'Reviewed by your teacher'}</strong>${a.feedback ? `<div style="margin-top:4px">${esc(a.feedback)}</div>` : ''}<div class="hint" style="margin-top:4px">Graded on ${fmtDate(a.graded_at)}</div></div></div>`
@@ -119,7 +122,7 @@
         ? `<div class="callout ok">${icon('checkCircle')}<div><strong>Submitted</strong> on ${fmtDate(a.submitted_at)}${a.is_late ? ' (late)' : ''}. ${a.can_submit ? 'You can resubmit until the deadline; the new submission replaces the old one.' : 'Waiting for your teacher to grade it.'}</div></div>`
         : a.state === 'overdue'
           ? `<div class="callout bad">${icon('alert')}<div><strong>Deadline passed</strong> on ${fmtDate(a.due_at)}. ${a.can_submit ? 'Late submissions are still accepted and will be marked late.' : 'Late submissions are not accepted.'}</div></div>`
-          : `<div class="callout info">${icon('clock')}<div><strong>${relDue(a.due_at)}</strong> · deadline ${fmtDate(a.due_at)}</div></div>`;
+          : `<div class="callout info">${icon('clock')}<div><strong>${relDue(a.due_at)}</strong> · deadline ${fmtDate(a.due_at)}</div></div>${offHoursNote}`;
 
     view.innerHTML = `
       <div class="crumb"><a href="#/assignments">Assignments</a> › <span>${esc(a.subject || 'General')}</span></div>

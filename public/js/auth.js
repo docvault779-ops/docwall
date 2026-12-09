@@ -8,8 +8,16 @@ window.Auth = {
       else if (role === 'student' && user.role === 'teacher' && view_as) location.href = '/student';
     }).catch(() => {});
 
+    UI.config().then((c) => {
+      const note = $('#hours-note');
+      if (note && c.open_hours) {
+        note.textContent = `DocVault is available on the college network from ${UI.hoursLabel(c.open_hours)}, while the server PC is switched on.`;
+        note.hidden = false;
+      }
+    });
+
     if ($('#signup-form')) {
-      UI.api('GET', '/api/config').then((c) => {
+      UI.config().then((c) => {
         const allowed = role === 'student' ? c.allow_student_signup : c.allow_teacher_signup;
         $('#signup-link').hidden = !allowed;
         $('#no-signup').hidden = allowed;

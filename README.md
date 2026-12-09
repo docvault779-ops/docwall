@@ -134,6 +134,8 @@ If the code leaks, change it in Settings and delete any unknown teacher under **
 | `DOCWALL_ALLOWED_EMAIL_DOMAINS` | `gmail.com` | Initial list of email domains accepted for student requests (comma separated, empty = any). Teachers change it later in **Settings**. |
 | `DOCWALL_SECURE_COOKIE` | `0` | Set to `1` when the site is served over HTTPS. |
 | `DOCWALL_COLLEGE_NAME` | `DocVault College Portal` | Shown in the browser tab on the landing page. |
+| `DOCWALL_OPEN_HOURS` | `09:00-17:00` | Initial server hours: shown on the login pages, used as the default deadline time and to warn about deadlines while the server is off. Empty = always on. Teachers change it later in **Settings**. |
+| `DOCWALL_BACKUP_KEEP` | `30` | How many daily database copies to keep in `data/backups`. |
 
 ---
 
@@ -245,10 +247,33 @@ Just run `python3 server.py` in a terminal or a `screen`/`tmux` session (on Wind
 double-click `Start DocVault.bat` or run `py server.py`). Students open `http://<server-ip>:8080`, teachers open `http://<server-ip>:8081`.
 Set `DOCWALL_DATA` to a folder you own.
 
+### Running only during working hours (e.g. a department PC on 9:00 to 17:00)
+
+DocVault does not need to run 24/7. Switch the PC on in the morning and off in the evening:
+
+* **Nothing is lost when the PC goes off.** Every confirmed save is written to disk before the
+  page says "saved", uploads are written under a temporary name and renamed when complete,
+  and a shutdown (Windows shut down, `systemctl stop`, Ctrl+C) closes the database cleanly.
+* **Every start checks the database** and keeps a dated copy in `data/backups` (the last 30).
+  Leftover half-uploads from a mid-upload shutdown are removed.
+* **Starts by itself.** On Windows, the installer offers to start DocVault whenever the PC is
+  switched on and signed in. On Linux the systemd service starts at boot.
+* **The PC stays awake** while DocVault runs on Windows (the screen may still switch off).
+* **Server hours** (Settings, default 09:00-17:00) are shown on both login pages. New
+  deadlines default to the closing time, teachers are warned about a deadline while the server
+  is off, and students see a reminder to submit before closing time.
+* **Fixed address.** Students reach the PC by its network address, printed at start
+  (`From other computers : ...`). Ask IT to reserve that IP for the PC so it is the same every
+  morning.
+* **Big storage drive.** Put `DOCWALL_DATA` on the large drive (the Windows installer asks
+  for the folder). Uploaded files are stored as-is there.
+
 ### Backups
 
 Everything is in the data directory: `docwall.db` (users, assignments, grades) and
-`uploads/` (files). Copy that folder; that's the whole backup.
+`uploads/` (files). Copy that folder; that's the whole backup. DocVault also keeps a daily
+copy of the database in `data/backups`; to restore one, stop DocVault and copy it over
+`data/docwall.db`.
 
 ```bash
 tar czf docwall-backup-$(date +%F).tgz -C /var/lib/docwall .

@@ -56,6 +56,28 @@ Stop the server with Ctrl+C.
 
 ---
 
+## Part 2b – Use a department Windows PC as the server (on 9:00 to 17:00)
+
+DocVault does not need to run day and night. A PC that is switched on in the morning and off
+in the evening works, as long as students use it on the college network during those hours.
+
+1. On that PC, run the one-click installer from Part 2.
+2. When it asks **where to store assignments**, type a folder on the big storage drive,
+   for example `D:\DocVault-data`.
+3. When it asks **"Is this the department server PC?"**, press Enter. DocVault then starts by
+   itself every time the PC is switched on and someone signs in.
+4. Click **Allow** when Windows asks about the firewall.
+5. The black window shows the address for other computers, for example
+   `students http://192.168.1.20:8080`. Ask IT to reserve that IP for the PC so the address
+   stays the same every day, then share it with students.
+6. In **Settings**, check the **Server hours** match when the PC is on (default 09:00-17:00).
+
+Switching the PC off in the evening is safe: everything is saved as it happens, and each
+morning DocVault checks the database and keeps a dated copy in the data folder's `backups`.
+Set deadlines within server hours; DocVault suggests the closing time and warns otherwise.
+
+---
+
 ## Part 3 – Deploy on the college server
 
 Ask the IT department for: SSH access to a Linux server, whether you have `sudo`, that

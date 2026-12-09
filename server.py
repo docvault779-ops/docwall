@@ -22,6 +22,8 @@ import mimetypes
 import os
 import re
 import secrets
+import signal
+import socket
 import sqlite3
 import sys
 import threading
@@ -55,6 +57,12 @@ ALLOW_STUDENT_SIGNUP = os.environ.get("DOCWALL_STUDENT_SIGNUP", "1") != "0"     
 ALLOWED_EMAIL_DOMAINS = os.environ.get("DOCWALL_ALLOWED_EMAIL_DOMAINS", "gmail.com")  # initial value; comma separated, '' = any
 SECURE_COOKIE = os.environ.get("DOCWALL_SECURE_COOKIE", "0") == "1"
 COLLEGE_NAME = os.environ.get("DOCWALL_COLLEGE_NAME", "DocVault College Portal")
+# The college PC that runs DocVault is usually on only during working hours. These hours are
+# shown on the login pages and used to warn teachers about deadlines while the server is off.
+# Initial value only (teachers change it in Settings); empty = always on.
+OPEN_HOURS = os.environ.get("DOCWALL_OPEN_HOURS", "09:00-17:00")
+BACKUP_KEEP = int(os.environ.get("DOCWALL_BACKUP_KEEP", "30"))   # daily database copies to keep
+BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 
 # Teachers sign themselves up with this code (no approval). Initial value only; teachers change it in Settings.
 # Leave unset and a random code is generated on the first run and printed at every start.
@@ -151,6 +159,9 @@ def db():
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    # FULL: every saved change is on disk before the request finishes, so switching the PC
+    # off (or a power cut) never loses a submission that was already confirmed.
+    conn.execute("PRAGMA synchronous = FULL")
     return conn
 
 
@@ -209,6 +220,7 @@ SETTING_DEFAULTS = {
     "teacher_signup": os.environ.get("DOCWALL_TEACHER_SIGNUP", "1"),   # teachers may sign up with the access code
     "allowed_email_domains": ALLOWED_EMAIL_DOMAINS,
     "teacher_code": "",
+    "open_hours": OPEN_HOURS,
 }
 
 
@@ -229,7 +241,29 @@ def settings_payload(conn):
     return {"student_signup": get_setting(conn, "student_signup") == "1",
             "teacher_signup": get_setting(conn, "teacher_signup") == "1",
             "allowed_email_domains": allowed_domains(conn),
-            "teacher_code": get_setting(conn, "teacher_code")}
+            "teacher_code": get_setting(conn, "teacher_code"),
+            "open_hours": get_setting(conn, "open_hours")}
+
+
+def parse_hours(text):
+    """'09:00-17:00' -> ('09:00', '17:00'); '' -> None (always on). Raises ValueError if malformed."""
+    text = str(text or "").strip().replace(" ", "")
+    if not text:
+        return None
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})", text)
+    if not m:
+        raise ValueError(text)
+    h1, m1, h2, m2 = map(int, m.groups())
+    if not (0 <= h1 < 24 and 0 <= h2 < 24 and m1 < 60 and m2 < 60) or (h1, m1) >= (h2, m2):
+        raise ValueError(text)
+    return f"{h1:02d}:{m1:02d}", f"{h2:02d}:{m2:02d}"
+
+
+def open_hours(conn):
+    try:
+        return parse_hours(get_setting(conn, "open_hours"))
+    except ValueError:
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -263,8 +297,13 @@ def store_file(data_b64: str, filename: str):
     if len(raw) > MAX_BODY_BYTES:
         raise ApiError(413, f"Attachment '{filename}' is too large.")
     stored = f"{uuid.uuid4().hex}{os.path.splitext(filename)[1][:12]}"
-    with open(os.path.join(UPLOAD_DIR, stored), "wb") as fh:
+    final = os.path.join(UPLOAD_DIR, stored)
+    # Write to a temporary name and rename, so a shutdown mid-write never leaves half a file.
+    with open(final + ".part", "wb") as fh:
         fh.write(raw)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(final + ".part", final)
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     return stored, len(raw), mime
 
@@ -320,6 +359,7 @@ def api_config(ctx):
     return {"college_name": COLLEGE_NAME, "allow_student_signup": get_setting(conn, "student_signup") == "1",
             "allow_teacher_signup": get_setting(conn, "teacher_signup") == "1",
             "teacher_code_required": bool(get_setting(conn, "teacher_code")),
+            "open_hours": open_hours(conn),
             "allowed_email_domains": allowed_domains(conn), "portal": ctx["handler"].portal}
 
 
@@ -894,6 +934,12 @@ def api_teacher_update_settings(ctx):
         if code and len(normalize_code(code)) < 4:
             raise ApiError(400, "The teacher access code must be at least 4 letters or digits.")
         set_setting(conn, "teacher_code", code)
+    if "open_hours" in body:
+        try:
+            hours = parse_hours(body["open_hours"])
+        except ValueError:
+            raise ApiError(400, "Server hours must look like 09:00-17:00 (start before end), or be empty for always on.")
+        set_setting(conn, "open_hours", f"{hours[0]}-{hours[1]}" if hours else "")
     if "allowed_email_domains" in body:
         raw = body["allowed_email_domains"]
         items = raw if isinstance(raw, list) else str(raw).split(",")
@@ -1228,6 +1274,91 @@ class DocVaultHandler(BaseHTTPRequestHandler):
         self._send(HTTPStatus.OK, data, mime, [("Cache-Control", "no-cache")])
 
 
+# --------------------------------------------------------------------------- #
+# Daily start / stop (the server PC is switched on in the morning and off in the evening)
+# --------------------------------------------------------------------------- #
+def startup_maintenance():
+    """Runs once at every start: check the database, keep a dated copy, tidy leftovers."""
+    conn = db()
+    try:
+        result = conn.execute("PRAGMA quick_check").fetchone()[0]
+        if result != "ok":
+            print(f"[warning] The database check reported a problem: {result}")
+            print(f"[warning] Daily copies are in {BACKUP_DIR}. Stop DocVault and copy the newest one over {DB_PATH}.")
+        else:
+            backup_database(conn)
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso(),))
+        conn.commit()
+    finally:
+        conn.close()
+    for name in os.listdir(UPLOAD_DIR):   # half-written uploads from a shutdown mid-upload
+        if name.endswith(".part"):
+            try:
+                os.remove(os.path.join(UPLOAD_DIR, name))
+            except OSError:
+                pass
+
+
+def backup_database(conn):
+    """One copy of the database per day in data/backups (uploaded files are not copied; they never change)."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    target = os.path.join(BACKUP_DIR, f"docwall-{datetime.now():%Y-%m-%d}.db")
+    if not os.path.exists(target):
+        dest = sqlite3.connect(target + ".part")
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+        os.replace(target + ".part", target)
+        print(f"[backup] Saved today's database copy: {target}")
+    copies = sorted(f for f in os.listdir(BACKUP_DIR) if f.startswith("docwall-") and f.endswith(".db"))
+    for old in copies[:-BACKUP_KEEP] if BACKUP_KEEP > 0 else []:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, old))
+        except OSError:
+            pass
+
+
+def close_database_cleanly():
+    """Fold the write-ahead log back into the main file so the data folder is tidy when the PC goes off."""
+    try:
+        conn = sqlite3.connect(DB_PATH, timeout=5)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def keep_pc_awake():
+    """On Windows, stop the PC from going to sleep while DocVault is running (the screen may still turn off)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    except Exception:
+        pass
+
+
+def lan_addresses():
+    """The addresses other computers on the campus network use to reach this PC."""
+    found = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))   # no packet is sent; this only picks the outgoing interface
+            found.append(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    return [ip for ip in found if not ip.startswith("127.")]
+
+
 class PortalServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1239,9 +1370,11 @@ class PortalServer(ThreadingHTTPServer):
 
 def main():
     init_db()
+    startup_maintenance()
     conn = db()
     teacher_code = get_setting(conn, "teacher_code")
     teacher_count = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'teacher'").fetchone()[0]
+    hours = open_hours(conn)
     conn.close()
     if teacher_code and normalize_code(teacher_code) == normalize_code(DEFAULT_TEACHER_CODE):
         print(f"Teacher access code : {teacher_code}   (the default - teachers sign up with it on the teacher portal; change it in Settings before students learn it)")
@@ -1268,6 +1401,42 @@ def main():
         print(f"DocVault running (data dir: {DATA_DIR})")
         print(f"  Student portal : http://{shown_host}:{STUDENT_PORT}   (students only; no teacher login here)")
         print(f"  Teacher portal : http://{shown_host}:{TEACHER_PORT}   (teacher login, student login, student preview)")
+    if shown_host == "localhost":
+        for ip in lan_addresses():
+            if STUDENT_PORT == TEACHER_PORT:
+                print(f"  From other computers on the network : http://{ip}:{STUDENT_PORT}")
+            else:
+                print(f"  From other computers : students http://{ip}:{STUDENT_PORT}   teachers http://{ip}:{TEACHER_PORT}")
+    print(f"Server hours (shown to users) : {hours[0]}-{hours[1]}" if hours else "Server hours : always on")
+    print("Close this window (or press Ctrl+C) to stop. Switching the PC off is also safe.")
+    keep_pc_awake()
+
+    stopping = threading.Event()
+
+    def stop_everything(*_):
+        if stopping.is_set():
+            return True
+        stopping.set()
+        for s in servers:
+            threading.Thread(target=s.shutdown, daemon=True).start()
+        close_database_cleanly()
+        return True
+
+    # Linux/systemd shutdown sends SIGTERM; Windows sends close/logoff/shutdown events to the console window.
+    for sig in ("SIGTERM", "SIGBREAK", "SIGHUP"):
+        if hasattr(signal, sig):
+            try:
+                signal.signal(getattr(signal, sig), lambda *_: (stop_everything(), sys.exit(0)))
+            except (ValueError, OSError):
+                pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            HANDLER = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+            main.console_handler = HANDLER(lambda event: 1 if event in (2, 5, 6) and stop_everything() else 0)
+            ctypes.windll.kernel32.SetConsoleCtrlHandler(main.console_handler, True)
+        except Exception:
+            pass
     threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
     for t in threads:
         t.start()
@@ -1275,12 +1444,16 @@ def main():
         while any(t.is_alive() for t in threads):
             for t in threads:
                 t.join(0.5)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         print("\nShutting down.")
     finally:
+        if not stopping.is_set():
+            stopping.set()
+            for s in servers:
+                s.shutdown()
         for s in servers:
-            s.shutdown()
             s.server_close()
+        close_database_cleanly()
 
 
 if __name__ == "__main__":

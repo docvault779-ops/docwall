@@ -231,6 +231,20 @@
     return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('Clipboard unavailable'));
   }
 
+  /* Server hours: the college PC runs DocVault only during working hours (e.g. 09:00-17:00). */
+  let configPromise = null;
+  function config() {
+    if (!configPromise) configPromise = api('GET', '/api/config').catch(() => ({}));
+    return configPromise;
+  }
+  function hoursLabel(hours) { return hours ? `${hours[0]}–${hours[1]}` : ''; }
+  // True when the time of day of a deadline falls while the server is switched off.
+  function outsideHours(dueAt, hours) {
+    if (!hours || !dueAt) return false;
+    const t = String(dueAt).slice(11, 16);
+    return t.length === 5 && (t < hours[0] || t > hours[1]);
+  }
+
   function setupSidebarToggle() {
     const btn = document.querySelector('.menu-btn'), sb = document.querySelector('.sidebar');
     if (!btn || !sb) return;
@@ -238,5 +252,5 @@
     document.addEventListener('click', (e) => { if (sb.classList.contains('open') && !sb.contains(e.target) && !btn.contains(e.target)) sb.classList.remove('open'); });
   }
 
-  window.UI = { icon, esc, api, fmtDate, relDue, fmtSize, fileType, fileItem, filePicker, initials, toast, modal, closeModal: close, confirmDialog, emptyState, requireUser, logout, exitPreview, copyText, setupSidebarToggle };
+  window.UI = { icon, esc, api, fmtDate, relDue, fmtSize, fileType, fileItem, filePicker, initials, toast, modal, closeModal: close, confirmDialog, emptyState, requireUser, logout, exitPreview, copyText, setupSidebarToggle, config, hoursLabel, outsideHours };
 })();
