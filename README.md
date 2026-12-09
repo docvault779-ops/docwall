@@ -76,10 +76,20 @@ teachers create the assignments.
 
 ## How classes work
 
-Each student has a **class / section** (for example `CSE-3A`). When a teacher creates an
-assignment they choose who can see it: **All students** or one class. Students only ever
-see assignments for their own class (or for everyone). The teacher's submission list shows
-every student of that class, including the ones who have **not** submitted.
+Teachers create the department's classes on the **Classes** page (for example `CSE-3A`, with
+an optional description such as "3rd year CSE, section A"). Every student belongs to one class:
+
+* When approving a request or adding a student, the teacher picks the class from a list
+  (or chooses **New class…** to create one on the spot).
+* **Add students** on a class card moves several students into it at once.
+* The Students page has a chip per class, plus **No class** for students not yet placed.
+* Renaming a class moves its students and assignments with it. A class can only be deleted
+  once no assignment is set for it; its students then have no class.
+
+When a teacher creates an assignment they choose who can see it: **All students** or one class.
+Students only ever see assignments for their own class (or for everyone). The teacher's
+submission list shows every student of that class, including the ones who have **not**
+submitted. Classes typed by hand in older versions become real classes automatically.
 
 ## How students join
 
@@ -337,6 +347,7 @@ All endpoints return JSON; the session is an HttpOnly cookie.
 | `POST /api/auth/login` | – | `{role, identifier, password}`; role must match the account; `teacher` is refused on the student portal |
 | `POST /api/auth/register` | – | `{role, email, password, roll_no?, access_code?}`; a student request is created as *pending* until a teacher approves; a teacher (teacher portal only) must give the access code and is active at once |
 | `POST /api/auth/logout`, `GET /api/me`, `POST /api/me/password` | any | session + password |
+| `GET/POST /api/teacher/classes`, `PUT/DELETE …/{id}`, `POST …/{id}/students` | teacher | manage classes; `{student_ids}` moves students into a class |
 | `POST /api/me/name` | any | `{name}`; rename yourself, at most twice (`name_changes_left` in `/api/me`); teachers can still edit names on the Students/Teachers pages |
 | `POST /api/preview` `{student_id}`, `DELETE /api/preview` | teacher | start / stop viewing the student portal as that student (student routes then run read-only as them) |
 | `PUT /api/teacher/users/{id}/approve` `{name, roll_no, group_name}` | teacher | approve a pending student request (`DELETE /api/teacher/users/{id}` rejects) |

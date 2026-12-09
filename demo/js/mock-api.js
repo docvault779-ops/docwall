@@ -83,6 +83,12 @@
   function getDb() {
     let db = load();
     if (!db || db.version !== 1) { db = seed(); save(db); }
+    if (!db.classes) {   // classes used to be free text: turn every class in use into a real class
+      db.classes = []; db.seq.classes = 0;
+      const names = new Set([...db.users.map((u) => u.group_name), ...db.assignments.map((a) => a.target_group)].filter(Boolean).map((n) => n.toUpperCase()));
+      [...names].sort().forEach((name) => db.classes.push({ id: ++db.seq.classes, name, description: '', created_at: nowIso() }));
+      save(db);
+    }
     return db;
   }
   function resetDb() { const db = seed(); save(db); return db; }
@@ -354,7 +360,7 @@
     if (!rows.length) throw new ApiError(404, 'Assignment not found.');
     return { assignment: rows[0] };
   }
-  function parseAssignment(body) {
+  function parseAssignment(body, db) {
     require(body, 'title');
     const due = String(body.due_at || '').trim();
     if (due && isNaN(new Date(due))) throw new ApiError(400, 'Due date is not valid.');
@@ -368,7 +374,7 @@
     const status = body.status || 'draft';
     if (!['draft', 'published'].includes(status)) throw new ApiError(400, 'Status must be draft or published.');
     return { title: String(body.title).trim().slice(0, 200), subject: String(body.subject || '').trim().slice(0, 100), description: String(body.description || '').trim(),
-      target_group: String(body.target_group || '').trim().toUpperCase().slice(0, 50), due_at: due ? due.slice(0, 16) : null, max_marks: maxMarks, status,
+      target_group: db ? className(db, body.target_group) : String(body.target_group || '').trim().toUpperCase().slice(0, 50), due_at: due ? due.slice(0, 16) : null, max_marks: maxMarks, status,
       allow_late: body.allow_late ? 1 : 0, accept_submissions: body.accept_submissions === false ? 0 : 1 };
   }
   function addFiles(db, aid, files) {
@@ -377,7 +383,7 @@
   }
   function apiTeacherCreateAssignment(ctx) {
     const { db, user, body } = ctx;
-    const data = parseAssignment(body);
+    const data = parseAssignment(body, db);
     const ts = nowIso();
     const a = { id: ++db.seq.assignments, ...data, created_by: user.id, created_at: ts, updated_at: ts };
     db.assignments.push(a);
@@ -392,7 +398,7 @@
     const merged = { ...a };
     for (const [k, v] of Object.entries(body)) if (k !== 'files' && k !== 'remove_file_ids') merged[k] = v;
     merged.accept_submissions = 'accept_submissions' in body ? !!body.accept_submissions : !!a.accept_submissions;
-    const data = parseAssignment(merged);
+    const data = parseAssignment(merged, db);
     Object.assign(a, data, { updated_at: nowIso() });
     const remove = new Set((body.remove_file_ids || []).map((x) => parseInt(x, 10)));
     db.assignment_files = db.assignment_files.filter((f) => !(f.assignment_id === aid && remove.has(f.id)));
@@ -462,7 +468,48 @@
   }
 
   /* ---------- teacher: people & settings ---------- */
-  const groupsOf = (db) => [...new Set(db.users.filter((u) => u.role === 'student' && u.group_name).map((u) => u.group_name))].sort();
+  const groupsOf = (db) => db.classes.map((c) => c.name).sort();
+  function className(db, raw, required = false) {
+    const name = String(raw || '').replace(/\s+/g, ' ').trim().toUpperCase();
+    if (!name) { if (required) throw new ApiError(400, 'Choose a class.'); return ''; }
+    if (!db.classes.some((c) => c.name === name)) throw new ApiError(400, `There is no class called ${name}. Create it on the Classes page first.`);
+    return name;
+  }
+  function classesPayload(db) {
+    const active = db.users.filter((u) => u.role === 'student' && u.status === 'active');
+    return {
+      classes: sortBy(db.classes, 'name').map((c) => ({ ...c, student_count: active.filter((u) => u.group_name === c.name).length, assignment_count: db.assignments.filter((a) => a.target_group === c.name).length })),
+      unassigned: active.filter((u) => !u.group_name).length,
+    };
+  }
+  function parseClass(db, body, excludeId) {
+    const name = String(body.name || '').replace(/\s+/g, ' ').trim().toUpperCase();
+    if (!name) throw new ApiError(400, 'Give the class a name, e.g. CSE-3A.');
+    if (name.length > 50) throw new ApiError(400, 'Class names can be 50 characters at most.');
+    if (db.classes.some((c) => c.name === name && c.id !== excludeId)) throw new ApiError(409, `There is already a class called ${name}.`);
+    return { name, description: String(body.description || '').trim().slice(0, 200) };
+  }
+  const findClass = (db, params) => { const c = db.classes.find((x) => x.id === parseInt(params.id, 10)); if (!c) throw new ApiError(404, 'Class not found.'); return c; };
+  function apiTeacherClasses({ db }) { return classesPayload(db); }
+  function apiTeacherCreateClass({ db, body }) { db.classes.push({ id: ++db.seq.classes, ...parseClass(db, body), created_at: nowIso() }); save(db); return classesPayload(db); }
+  function apiTeacherUpdateClass({ db, body, params }) {
+    const c = findClass(db, params), old = c.name, next = parseClass(db, body, c.id);
+    Object.assign(c, next);
+    if (next.name !== old) { db.users.forEach((u) => { if (u.group_name === old) u.group_name = next.name; }); db.assignments.forEach((a) => { if (a.target_group === old) a.target_group = next.name; }); }
+    save(db); return classesPayload(db);
+  }
+  function apiTeacherDeleteClass({ db, params }) {
+    const c = findClass(db, params), n = db.assignments.filter((a) => a.target_group === c.name).length;
+    if (n) throw new ApiError(409, `${n} assignment${n > 1 ? 's are' : ' is'} set for ${c.name}. Change who can see them (or delete them) before deleting the class.`);
+    db.users.forEach((u) => { if (u.group_name === c.name) u.group_name = ''; });
+    db.classes = db.classes.filter((x) => x.id !== c.id); save(db); return classesPayload(db);
+  }
+  function apiTeacherClassStudents({ db, body, params }) {
+    const c = findClass(db, params), ids = Array.isArray(body.student_ids) ? body.student_ids.map(Number) : [];
+    if (!ids.length) throw new ApiError(400, 'Choose at least one student.');
+    let moved = 0; db.users.forEach((u) => { if (u.role === 'student' && ids.includes(u.id)) { u.group_name = c.name; moved++; } });
+    save(db); return { moved, ...classesPayload(db) };
+  }
   function apiTeacherUsers({ db, query }) {
     const role = query.role || 'student';
     if (!ROLES.includes(role)) throw new ApiError(400, 'Invalid role.');
@@ -471,7 +518,7 @@
     return { users, groups: groupsOf(db) };
   }
   function apiTeacherGroups({ db }) {
-    return { groups: [...new Set([...groupsOf(db), ...db.assignments.map((a) => a.target_group).filter(Boolean)])].sort() };
+    return { groups: groupsOf(db) };
   }
   function apiTeacherCreateUser({ db, body }) {
     const role = body.role;
@@ -483,7 +530,7 @@
     if (!validEmail(email)) throw new ApiError(400, 'Please enter a valid email address.');
     validatePassword(body.password);
     if (emailTaken(db, email)) throw new ApiError(409, 'An account with that email already exists.');
-    const u = { id: ++db.seq.users, role, name: String(body.name).trim(), email, roll_no: roll, group_name: String(body.group_name || '').trim().toUpperCase(), password_hash: hashPassword(body.password), created_at: nowIso(), status: 'active' };
+    const u = { id: ++db.seq.users, role, name: String(body.name).trim(), email, roll_no: roll, group_name: role === 'student' ? className(db, body.group_name, true) : '', password_hash: hashPassword(body.password), created_at: nowIso(), status: 'active' };
     db.users.push(u); save(db);
     return { user: publicUser(u) };
   }
@@ -495,8 +542,8 @@
     if (!validEmail(email)) throw new ApiError(400, 'Please enter a valid email address.');
     if (emailTaken(db, email, uid)) throw new ApiError(409, 'Another account already uses that email.');
     const roll = ('roll_no' in body ? body.roll_no : u.roll_no) || null;
-    const group = ('group_name' in body ? body.group_name : u.group_name) || '';
-    Object.assign(u, { name: String(body.name || u.name).trim(), email, roll_no: roll ? String(roll).trim().toUpperCase() : null, group_name: String(group).trim().toUpperCase() });
+    const group = 'group_name' in body && u.role === 'student' ? className(db, body.group_name) : (u.group_name || '');
+    Object.assign(u, { name: String(body.name || u.name).trim(), email, roll_no: roll ? String(roll).trim().toUpperCase() : null, group_name: group });
     if (body.new_password) {
       validatePassword(body.new_password);
       u.password_hash = hashPassword(body.new_password);
@@ -513,7 +560,7 @@
     require(body, 'name', 'roll_no', 'group_name');
     const roll = String(body.roll_no).trim().toUpperCase();
     if (rollTaken(db, roll, uid)) throw new ApiError(409, 'Another student already has that roll number.');
-    Object.assign(u, { name: String(body.name).trim(), roll_no: roll, group_name: String(body.group_name).trim().toUpperCase(), status: 'active' });
+    Object.assign(u, { name: String(body.name).trim(), roll_no: roll, group_name: className(db, body.group_name, true), status: 'active' });
     save(db);
     return { user: publicUser(u) };
   }
@@ -577,6 +624,11 @@
     ['POST', /^\/api\/student\/assignments\/(?<id>\d+)\/submit$/, apiStudentSubmit, 'student'],
     ['GET', /^\/api\/teacher\/overview$/, apiTeacherOverview, 'teacher'],
     ['GET', /^\/api\/teacher\/groups$/, apiTeacherGroups, 'teacher'],
+    ['GET', /^\/api\/teacher\/classes$/, apiTeacherClasses, 'teacher'],
+    ['POST', /^\/api\/teacher\/classes$/, apiTeacherCreateClass, 'teacher'],
+    ['PUT', /^\/api\/teacher\/classes\/(?<id>\d+)$/, apiTeacherUpdateClass, 'teacher'],
+    ['DELETE', /^\/api\/teacher\/classes\/(?<id>\d+)$/, apiTeacherDeleteClass, 'teacher'],
+    ['POST', /^\/api\/teacher\/classes\/(?<id>\d+)\/students$/, apiTeacherClassStudents, 'teacher'],
     ['GET', /^\/api\/teacher\/assignments$/, apiTeacherAssignments, 'teacher'],
     ['POST', /^\/api\/teacher\/assignments$/, apiTeacherCreateAssignment, 'teacher'],
     ['GET', /^\/api\/teacher\/assignments\/(?<id>\d+)$/, apiTeacherAssignment, 'teacher'],

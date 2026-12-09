@@ -115,6 +115,12 @@ CREATE TABLE IF NOT EXISTS users (
     status        TEXT NOT NULL DEFAULT 'active', -- 'pending' = student request waiting for a teacher
     name_changes  INTEGER NOT NULL DEFAULT 0      -- times the user renamed themselves (limit MAX_NAME_CHANGES)
 );
+CREATE TABLE IF NOT EXISTS classes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,   -- e.g. CSE-3A; students.group_name and assignments.target_group refer to it
+    description TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -229,6 +235,11 @@ def init_db():
             "ALTER TABLE assignments_new RENAME TO assignments;"
         )
         conn.execute("PRAGMA foreign_keys = ON")
+    # Classes used to be free text; make every class already in use a real class.
+    conn.execute(
+        "INSERT OR IGNORE INTO classes (name, created_at) "
+        "SELECT g, ? FROM (SELECT DISTINCT UPPER(TRIM(group_name)) AS g FROM users WHERE TRIM(group_name) <> '' "
+        "UNION SELECT DISTINCT UPPER(TRIM(target_group)) FROM assignments WHERE TRIM(target_group) <> '')", (now_iso(),))
     if conn.execute("SELECT 1 FROM settings WHERE key = 'teacher_code'").fetchone() is None:
         set_setting(conn, "teacher_code", TEACHER_CODE_ENV or DEFAULT_TEACHER_CODE)
         print("[setup] Teacher access code set. Share it with the teachers; they sign up with it on the teacher portal.")
@@ -371,6 +382,19 @@ def validate_password(pw):
 # --------------------------------------------------------------------------- #
 # API handlers.  Each takes (ctx) with: conn, user, body, params, query, handler
 # --------------------------------------------------------------------------- #
+def class_name(conn, raw, required=False):
+    """Normalise a class name and check the class exists ('' = no class, allowed unless required)."""
+    name = re.sub(r"\s+", " ", str(raw or "")).strip().upper()
+    if not name:
+        if required:
+            raise ApiError(400, "Choose a class.")
+        return ""
+    row = conn.execute("SELECT name FROM classes WHERE name = ?", (name,)).fetchone()
+    if row is None:
+        raise ApiError(400, f"There is no class called {name}. Create it on the Classes page first.")
+    return row["name"]
+
+
 def public_user(u):
     return {
         "id": u["id"],
@@ -741,7 +765,7 @@ def api_teacher_assignment(ctx):
     return {"assignment": items[0]}
 
 
-def parse_assignment_body(body):
+def parse_assignment_body(body, conn=None):
     require(body, "title")
     due_at = str(body.get("due_at") or "").strip() or None   # empty = no deadline
     if due_at:
@@ -767,7 +791,7 @@ def parse_assignment_body(body):
         "title": body["title"].strip()[:200],
         "subject": (body.get("subject") or "").strip()[:100],
         "description": (body.get("description") or "").strip(),
-        "target_group": (body.get("target_group") or "").strip().upper()[:50],
+        "target_group": class_name(conn, body.get("target_group")) if conn is not None else (body.get("target_group") or "").strip().upper()[:50],
         "due_at": due_at,
         "max_marks": max_marks,
         "status": status,
@@ -790,7 +814,7 @@ def save_new_files(conn, assignment_id, files):
 
 def api_teacher_create_assignment(ctx):
     conn, body = ctx["conn"], ctx["body"]
-    data = parse_assignment_body(body)
+    data = parse_assignment_body(body, conn)
     ts = now_iso()
     cur = conn.execute(
         """INSERT INTO assignments (title, subject, description, target_group, due_at, max_marks, status, allow_late,
@@ -815,7 +839,7 @@ def api_teacher_update_assignment(ctx):
         merged["accept_submissions"] = bool(body["accept_submissions"])
     else:
         merged["accept_submissions"] = bool(existing["accept_submissions"])
-    data = parse_assignment_body(merged)
+    data = parse_assignment_body(merged, conn)
     conn.execute(
         """UPDATE assignments SET title=?, subject=?, description=?, target_group=?, due_at=?, max_marks=?, status=?,
            allow_late=?, accept_submissions=?, updated_at=? WHERE id=?""",
@@ -942,8 +966,7 @@ def api_teacher_users(ctx):
            FROM users u WHERE u.role = ? ORDER BY (u.status = 'pending') DESC, u.group_name, u.roll_no, u.name""",
         (role,),
     ))
-    groups = [r[0] for r in conn.execute("SELECT DISTINCT group_name FROM users WHERE role = 'student' AND group_name <> '' ORDER BY group_name")]
-    return {"users": users, "groups": groups}
+    return {"users": users, "groups": class_names(conn)}
 
 
 def api_teacher_approve_user(ctx):
@@ -960,7 +983,7 @@ def api_teacher_approve_user(ctx):
     if roll_taken(conn, roll_no, exclude_id=uid):
         raise ApiError(409, "Another student already has that roll number.")
     conn.execute("UPDATE users SET name=?, roll_no=?, group_name=?, status='active' WHERE id=?",
-                 (body["name"].strip(), roll_no, body["group_name"].strip().upper(), uid))
+                 (body["name"].strip(), roll_no, class_name(conn, body["group_name"], required=True), uid))
     conn.commit()
     return {"user": public_user(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())}
 
@@ -1009,13 +1032,102 @@ def api_teacher_update_settings(ctx):
     return {"settings": settings_payload(conn)}
 
 
+def class_names(conn):
+    return [r[0] for r in conn.execute("SELECT name FROM classes ORDER BY name")]
+
+
 def api_teacher_groups(ctx):
+    return {"groups": class_names(ctx["conn"])}
+
+
+# ---- classes ------------------------------------------------------------------ #
+def classes_payload(conn):
+    items = rows(conn.execute("""
+        SELECT c.id, c.name, c.description, c.created_at,
+               (SELECT COUNT(*) FROM users u WHERE u.role = 'student' AND u.status = 'active' AND u.group_name = c.name) AS student_count,
+               (SELECT COUNT(*) FROM assignments a WHERE a.target_group = c.name) AS assignment_count
+        FROM classes c ORDER BY c.name"""))
+    unassigned = conn.execute(
+        "SELECT COUNT(*) FROM users WHERE role = 'student' AND status = 'active' AND group_name = ''").fetchone()[0]
+    return {"classes": items, "unassigned": unassigned}
+
+
+def parse_class_body(conn, body, exclude_id=None):
+    name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip().upper()
+    if not name:
+        raise ApiError(400, "Give the class a name, e.g. CSE-3A.")
+    if len(name) > 50:
+        raise ApiError(400, "Class names can be 50 characters at most.")
+    clash = conn.execute("SELECT id FROM classes WHERE name = ?", (name,)).fetchone()
+    if clash is not None and clash["id"] != exclude_id:
+        raise ApiError(409, f"There is already a class called {name}.")
+    return name, str(body.get("description") or "").strip()[:200]
+
+
+def api_teacher_classes(ctx):
+    return classes_payload(ctx["conn"])
+
+
+def api_teacher_create_class(ctx):
     conn = ctx["conn"]
-    groups = [r[0] for r in conn.execute(
-        "SELECT DISTINCT group_name FROM users WHERE role = 'student' AND group_name <> '' "
-        "UNION SELECT DISTINCT target_group FROM assignments WHERE target_group <> '' ORDER BY 1"
-    )]
-    return {"groups": groups}
+    name, desc = parse_class_body(conn, ctx["body"])
+    conn.execute("INSERT INTO classes (name, description, created_at) VALUES (?,?,?)", (name, desc, now_iso()))
+    conn.commit()
+    return classes_payload(conn)
+
+
+def api_teacher_update_class(ctx):
+    """Rename or describe a class. Renaming moves its students and assignments along with it."""
+    conn = ctx["conn"]
+    cid = int(ctx["params"]["id"])
+    c = conn.execute("SELECT * FROM classes WHERE id = ?", (cid,)).fetchone()
+    if c is None:
+        raise ApiError(404, "Class not found.")
+    name, desc = parse_class_body(conn, ctx["body"], exclude_id=cid)
+    conn.execute("UPDATE classes SET name = ?, description = ? WHERE id = ?", (name, desc, cid))
+    if name != c["name"]:
+        conn.execute("UPDATE users SET group_name = ? WHERE group_name = ?", (name, c["name"]))
+        conn.execute("UPDATE assignments SET target_group = ? WHERE target_group = ?", (name, c["name"]))
+    conn.commit()
+    return classes_payload(conn)
+
+
+def api_teacher_delete_class(ctx):
+    """Delete a class. Its students become 'no class'; assignments must be moved first so they never
+    silently become visible to every student."""
+    conn = ctx["conn"]
+    cid = int(ctx["params"]["id"])
+    c = conn.execute("SELECT * FROM classes WHERE id = ?", (cid,)).fetchone()
+    if c is None:
+        raise ApiError(404, "Class not found.")
+    n = conn.execute("SELECT COUNT(*) FROM assignments WHERE target_group = ?", (c["name"],)).fetchone()[0]
+    if n:
+        raise ApiError(409, f"{n} assignment{'s are' if n > 1 else ' is'} set for {c['name']}. "
+                            "Change who can see them (or delete them) before deleting the class.")
+    conn.execute("UPDATE users SET group_name = '' WHERE group_name = ?", (c["name"],))
+    conn.execute("DELETE FROM classes WHERE id = ?", (cid,))
+    conn.commit()
+    return classes_payload(conn)
+
+
+def api_teacher_class_students(ctx):
+    """Put a set of students into this class (moving them out of any other class)."""
+    conn = ctx["conn"]
+    cid = int(ctx["params"]["id"])
+    c = conn.execute("SELECT * FROM classes WHERE id = ?", (cid,)).fetchone()
+    if c is None:
+        raise ApiError(404, "Class not found.")
+    ids = ctx["body"].get("student_ids")
+    if not isinstance(ids, list) or not ids:
+        raise ApiError(400, "Choose at least one student.")
+    try:
+        ids = [int(i) for i in ids]
+    except (TypeError, ValueError):
+        raise ApiError(400, "Invalid student list.")
+    marks = ",".join("?" * len(ids))
+    cur = conn.execute(f"UPDATE users SET group_name = ? WHERE role = 'student' AND id IN ({marks})", (c["name"], *ids))
+    conn.commit()
+    return {"moved": cur.rowcount, **classes_payload(conn)}
 
 
 def api_teacher_create_user(ctx):
@@ -1035,7 +1147,7 @@ def api_teacher_create_user(ctx):
             "INSERT INTO users (role, name, email, roll_no, group_name, password_hash, created_at) VALUES (?,?,?,?,?,?,?)",
             (role, body["name"].strip(), body["email"].strip().lower(),
              (body.get("roll_no") or "").strip().upper() or None,
-             (body.get("group_name") or "").strip().upper(), hash_password(body["password"]), now_iso()),
+             class_name(conn, body.get("group_name"), required=True) if role == "student" else "", hash_password(body["password"]), now_iso()),
         )
     except sqlite3.IntegrityError:
         raise ApiError(409, "An account with that email already exists.")
@@ -1053,7 +1165,7 @@ def api_teacher_update_user(ctx):
     email = (body.get("email") or u["email"]).strip().lower()
     validate_email(email)
     roll = (body.get("roll_no") if "roll_no" in body else u["roll_no"]) or None
-    group = (body.get("group_name") if "group_name" in body else u["group_name"]) or ""
+    group = class_name(conn, body["group_name"]) if "group_name" in body and u["role"] == "student" else (u["group_name"] or "")
     try:
         conn.execute("UPDATE users SET name=?, email=?, roll_no=?, group_name=? WHERE id=?",
                      (name, email, roll.strip().upper() if roll else None, group.strip().upper(), uid))
@@ -1108,6 +1220,11 @@ ROUTES = [
 
     ("GET",    r"/api/teacher/overview",                         api_teacher_overview,            "teacher"),
     ("GET",    r"/api/teacher/groups",                           api_teacher_groups,              "teacher"),
+    ("GET",    r"/api/teacher/classes",                          api_teacher_classes,             "teacher"),
+    ("POST",   r"/api/teacher/classes",                          api_teacher_create_class,        "teacher"),
+    ("PUT",    r"/api/teacher/classes/(?P<id>\d+)",              api_teacher_update_class,        "teacher"),
+    ("DELETE", r"/api/teacher/classes/(?P<id>\d+)",              api_teacher_delete_class,        "teacher"),
+    ("POST",   r"/api/teacher/classes/(?P<id>\d+)/students",     api_teacher_class_students,      "teacher"),
     ("GET",    r"/api/teacher/assignments",                      api_teacher_assignments,         "teacher"),
     ("POST",   r"/api/teacher/assignments",                      api_teacher_create_assignment,   "teacher"),
     ("GET",    r"/api/teacher/assignments/(?P<id>\d+)",          api_teacher_assignment,          "teacher"),

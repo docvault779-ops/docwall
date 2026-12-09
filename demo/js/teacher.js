@@ -27,7 +27,7 @@
   UI.setupSidebarToggle();
   document.getElementById('search').oninput = (e) => { state.q = e.target.value.trim().toLowerCase(); route(); };
 
-  const NAV = { dashboard: ['Dashboard', 'dashboard'], assignments: ['Assignments', 'book'], grading: ['Needs grading', 'inbox'], students: ['Students', 'grad'], teachers: ['Teachers', 'users'], preview: ['Student view', 'eye'], settings: ['Settings', 'settings'], profile: ['Profile', 'user'] };
+  const NAV = { dashboard: ['Dashboard', 'dashboard'], assignments: ['Assignments', 'book'], grading: ['Needs grading', 'inbox'], students: ['Students', 'grad'], classes: ['Classes', 'tag'], teachers: ['Teachers', 'users'], preview: ['Student view', 'eye'], settings: ['Settings', 'settings'], profile: ['Profile', 'user'] };
 
   /* Open the student portal as a given student (teacher preview, read-only). */
   async function previewAs(studentId) {
@@ -91,6 +91,32 @@
     if (!a.accept_submissions) return '<span class="badge closed">Closed</span>';
     if (a.overdue) return '<span class="badge overdue">Past due</span>';
     return '<span class="badge published">Open</span>';
+  }
+  const classLabel = (g) => g ? `<span class="badge plain all" style="background:var(--surface-alt);color:var(--text-secondary)">${esc(g)}</span>` : '<span class="badge plain all" style="color:#b45309;background:#fffbeb">No class</span>';
+  /* A class dropdown with a "New class..." option that reveals a name box. */
+  function classField(name, groups, value, { label = 'Class *', required = true, allLabel = null, hint = '' } = {}) {
+    const known = !value || groups.includes(value);
+    return `<div class="field class-field"><label>${label}</label>
+      <select name="${name}" ${required ? 'required' : ''}>
+        ${allLabel != null ? `<option value="">${esc(allLabel)}</option>` : (required ? '<option value="" disabled ' + (value ? '' : 'selected') + '>Choose a class…</option>' : '<option value="">No class</option>')}
+        ${groups.map((g) => `<option value="${esc(g)}" ${g === value ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+        ${!known ? `<option value="${esc(value)}" selected>${esc(value)}</option>` : ''}
+        <option value="__new">＋ New class…</option></select>
+      <input data-new-class="${name}" placeholder="New class name, e.g. CSE-3A" maxlength="50" hidden style="margin-top:6px">
+      ${hint ? `<span class="hint">${hint}</span>` : ''}</div>`;
+  }
+  function wireClassField(root, name) {
+    const sel = root.querySelector(`select[name="${name}"]`), box = root.querySelector(`[data-new-class="${name}"]`);
+    sel.addEventListener('change', () => { box.hidden = sel.value !== '__new'; box.required = !box.hidden; if (!box.hidden) box.focus(); });
+    // Returns the chosen class name, creating the class first when "New class..." was picked.
+    return async () => {
+      if (sel.value !== '__new') return sel.value;
+      const n = box.value.replace(/\s+/g, ' ').trim().toUpperCase();
+      if (!n) throw new Error('Type a name for the new class.');
+      const { classes } = await api('GET', '/api/teacher/classes');
+      if (!classes.some((c) => c.name === n)) await api('POST', '/api/teacher/classes', { name: n });
+      return n;
+    };
   }
   const groupLabel = (g) => g ? `<span class="badge plain all" style="background:var(--surface-alt);color:var(--text-secondary)">${esc(g)}</span>` : '<span class="badge plain all">All students</span>';
 
@@ -177,7 +203,6 @@
     const removeIds = new Set();
     const defaultDue = (() => { const d = new Date(Date.now() + 7 * 86400000); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${hours ? hours[1] : '23:59'}`; })();
     const dueLocal = a.due_at ? a.due_at.slice(0, 16) : (existing ? '' : defaultDue);
-    const knownGroup = !a.target_group || groups.includes(a.target_group);
     view.innerHTML = `
       <div class="crumb"><a href="#/assignments">Assignments</a> › ${id ? 'Edit' : 'New'}</div>
       <div class="page-head"><div><h1>${icon(id ? 'edit' : 'plus')} ${id ? 'Edit assignment' : 'New assignment'}</h1><p class="sub">${id ? 'Changes are visible to students immediately after saving.' : 'Save as a draft to keep working, or publish straight away.'}</p></div></div>
@@ -195,10 +220,7 @@
         </div>
         <div>
           <div class="card card-pad">
-            <div class="field"><label>Who can see it *</label>
-              <select name="target_select"><option value="">All students</option>${groups.map((g) => `<option value="${esc(g)}" ${g === a.target_group ? 'selected' : ''}>${esc(g)}</option>`).join('')}<option value="__custom" ${!knownGroup ? 'selected' : ''}>Other class / section…</option></select>
-              <input name="target_custom" placeholder="e.g. ECE-2B" value="${knownGroup ? '' : esc(a.target_group)}" ${knownGroup ? 'hidden' : ''} style="margin-top:6px">
-              <span class="hint">Students enter their class/section when signing up; it must match exactly.</span></div>
+            ${classField('target_group', groups, a.target_group, { label: 'Who can see it *', required: false, allLabel: 'All students', hint: 'Only students in the chosen class see it. <a href="#/classes">Manage classes</a>' })}
             <div class="field"><label>Deadline</label><div id="due-picker"></div>
               ${hours ? `<span class="hint">The server is on ${UI.hoursLabel(hours)}. Students can only submit while it is on.</span>` : ''}
               <div class="callout warn" id="due-warn" hidden style="margin-top:8px;font-size:13px">${icon('alert')}<div>This deadline falls while the server is switched off (${UI.hoursLabel(hours)}). Students will not be able to submit near the deadline. <button type="button" class="link-btn" id="due-fix">Set it to ${hours ? hours[1] : ''}</button></div></div></div>
@@ -215,8 +237,7 @@
         </div>
       </form>`;
     const form = document.getElementById('a-form');
-    const sel = form.target_select, custom = form.target_custom;
-    sel.onchange = () => { custom.hidden = sel.value !== '__custom'; if (!custom.hidden) custom.focus(); };
+    const targetClass = wireClassField(form, 'target_group');
     view.querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => { removeIds.add(+b.dataset.rm); b.closest('.file-item').remove(); });
     const picker = UI.filePicker(document.getElementById('picker'));
     const due = UI.dateTimePicker(document.getElementById('due-picker'), { name: 'due_at', value: dueLocal, hours });
@@ -229,9 +250,11 @@
       e.preventDefault();
       const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
       const fd = new FormData(form);
+      let target;
+      try { target = await targetClass(); } catch (ex) { toast(ex.message, 'bad'); btn.disabled = false; return; }
       const body = {
         title: fd.get('title'), subject: fd.get('subject'), description: fd.get('description'), max_marks: fd.get('max_marks'), due_at: fd.get('due_at'),
-        target_group: sel.value === '__custom' ? custom.value.trim() : sel.value, status: fd.get('status'),
+        target_group: target, status: fd.get('status'),
         allow_late: form.allow_late.checked, accept_submissions: form.accept_submissions.checked,
         files: await picker.payload(), remove_file_ids: [...removeIds],
       };
@@ -345,9 +368,11 @@
     const { users, groups } = await api('GET', `/api/teacher/users?role=${role}`);
     const params = new URLSearchParams(location.hash.split('?')[1] || '');
     const group = params.get('group') || '';
+    const noClass = group === '__none';
     const pending = users.filter((u) => u.status === 'pending');
     state.pending = pending.length;
-    let items = users.filter((u) => u.status !== 'pending' && (!group || u.group_name === group));
+    let items = users.filter((u) => u.status !== 'pending' && (!group || (noClass ? !u.group_name : u.group_name === group)));
+    const active = users.filter((u) => u.status !== 'pending'), unassigned = active.filter((u) => !u.group_name).length;
     if (state.q) items = items.filter((u) => (u.name + ' ' + u.email + ' ' + (u.roll_no || '') + ' ' + u.group_name).toLowerCase().includes(state.q));
     const isStudent = role === 'student';
     view.innerHTML = `
@@ -360,9 +385,9 @@
           ${pending.map((u) => `<tr><td><span class="strong">${esc(u.email)}</span>${u.roll_no ? `<div class="dim">ID ${esc(u.roll_no)}</div>` : ''}</td><td class="dim">${fmtDate(u.created_at)}</td>
             <td class="actions"><button class="btn btn-sm btn-primary" data-approve="${u.id}">${icon('check')} Approve</button><button class="btn btn-sm" data-reject="${u.id}" style="color:var(--danger)">${icon('x')} Reject</button></td></tr>`).join('')}
         </tbody></table></div></div>` : ''}
-      ${isStudent && groups.length ? `<div class="chips"><a class="chip ${!group ? 'active' : ''}" href="#/students">All<span class="n">${users.length}</span></a>${groups.map((g) => `<a class="chip ${g === group ? 'active' : ''}" href="#/students?group=${encodeURIComponent(g)}">${esc(g)}<span class="n">${users.filter((u) => u.group_name === g).length}</span></a>`).join('')}</div>` : ''}
+      ${isStudent && (groups.length || unassigned) ? `<div class="chips"><a class="chip ${!group ? 'active' : ''}" href="#/students">All<span class="n">${active.length}</span></a>${groups.map((g) => `<a class="chip ${g === group ? 'active' : ''}" href="#/students?group=${encodeURIComponent(g)}">${esc(g)}<span class="n">${active.filter((u) => u.group_name === g).length}</span></a>`).join('')}${unassigned ? `<a class="chip ${noClass ? 'active' : ''}" href="#/students?group=__none">No class<span class="n">${unassigned}</span></a>` : ''}<a class="chip" href="#/classes" title="Create and manage classes">${icon('tag')} Manage classes</a></div>` : ''}
       ${items.length ? `<div class="card table-wrap"><table><thead><tr>${isStudent ? '<th>Roll no</th>' : ''}<th>Name</th>${isStudent ? '<th>Class</th>' : ''}<th>Email</th>${isStudent ? '<th>Submissions</th>' : '<th>Added</th>'}<th></th></tr></thead><tbody>
-        ${items.map((u) => `<tr>${isStudent ? `<td class="strong">${esc(u.roll_no || '—')}</td>` : ''}<td><span class="strong">${esc(u.name)}</span>${u.id === user.id ? ' <span class="badge plain all">You</span>' : ''}</td>${isStudent ? `<td>${groupLabel(u.group_name)}</td>` : ''}<td class="dim">${esc(u.email)}</td><td>${isStudent ? u.submission_count : fmtDate(u.created_at, false)}</td>
+        ${items.map((u) => `<tr>${isStudent ? `<td class="strong">${esc(u.roll_no || '—')}</td>` : ''}<td><span class="strong">${esc(u.name)}</span>${u.id === user.id ? ' <span class="badge plain all">You</span>' : ''}</td>${isStudent ? `<td>${classLabel(u.group_name)}</td>` : ''}<td class="dim">${esc(u.email)}</td><td>${isStudent ? u.submission_count : fmtDate(u.created_at, false)}</td>
           <td class="actions">${isStudent ? `<button class="icon-btn" data-view="${u.id}" title="View student portal as ${esc(u.name)}">${icon('eye')}</button>` : ''}<button class="icon-btn" data-edit="${u.id}" title="Edit / reset password">${icon('edit')}</button>${u.id !== user.id ? `<button class="icon-btn" data-del="${u.id}" title="Delete" style="color:var(--danger)">${icon('trash')}</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>` : emptyState('users', `No ${role}s found`, isStudent ? 'Students can sign up from the student login page, or add them here.' : 'Colleagues sign up on the teacher login page with the access code (see Settings), or add them here.')}`;
     document.getElementById('add-user').onclick = () => openUserModal(role, null, groups, () => renderUsers(role));
@@ -390,19 +415,105 @@
         <div class="field"><label>Full name *</label><input name="name" required value="${esc(u.name || '')}"></div>
         <div class="grid-2">
           <div class="field"><label>Roll number / ID *</label><input name="roll_no" required placeholder="CS2301" value="${esc(u.roll_no || '')}"></div>
-          <div class="field"><label>Class / section *</label><input name="group_name" required list="ap-groups" placeholder="CSE-3A"><datalist id="ap-groups">${groups.map((g) => `<option value="${esc(g)}">`).join('')}</datalist></div>
+          ${classField('group_name', groups, '', { label: 'Class *' })}
         </div>
       </form>`,
       footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="ap-save">${icon('check')} Approve and activate</button>`,
     });
+    const apClass = wireClassField(m, 'group_name');
     m.querySelector('#ap-save').onclick = async () => {
       const form = m.querySelector('#ap-form');
       if (!form.reportValidity()) return;
       try {
-        await api('PUT', `/api/teacher/users/${u.id}/approve`, Object.fromEntries(new FormData(form).entries()));
+        const body = Object.fromEntries(new FormData(form).entries());
+        body.group_name = await apClass();
+        await api('PUT', `/api/teacher/users/${u.id}/approve`, body);
         toast('Student approved. They can sign in now.', 'ok'); closeModal(); onDone();
       } catch (e) { toast(e.message, 'bad'); }
     };
+  }
+
+  async function renderClasses() {
+    paintNav('classes');
+    view.innerHTML = '<div class="loading">Loading…</div>';
+    const [{ classes, unassigned }, { users }] = await Promise.all([api('GET', '/api/teacher/classes'), api('GET', '/api/teacher/users?role=student')]);
+    const students = users.filter((u) => u.status !== 'pending');
+    let list = classes;
+    if (state.q) list = list.filter((c) => (c.name + ' ' + c.description).toLowerCase().includes(state.q));
+    view.innerHTML = `
+      <div class="page-head"><div><h1>${icon('tag')} Classes</h1><p class="sub">Create the department's classes, then put students in them. Assignments can be shown to one class or to everyone.</p></div>
+        <button class="btn btn-primary" id="add-class">${icon('plus')} New class</button></div>
+      ${unassigned ? `<div class="callout warn" style="margin-bottom:16px">${icon('alert')}<div><strong>${unassigned} student${unassigned > 1 ? 's are' : ' is'} not in any class.</strong> They only see assignments meant for all students. Open a class and choose <em>Add students</em>, or <a href="#/students?group=__none">see who</a>.</div></div>` : ''}
+      ${list.length ? `<div class="class-grid">${list.map((c) => `
+        <div class="card class-card">
+          <div class="class-top"><div class="class-badge">${esc(c.name.slice(0, 3))}</div>
+            <div class="min0"><h3>${esc(c.name)}</h3><p class="dim">${esc(c.description || 'No description')}</p></div></div>
+          <div class="class-stats"><a href="#/students?group=${encodeURIComponent(c.name)}"><strong>${c.student_count}</strong> student${c.student_count === 1 ? '' : 's'}</a><span><strong>${c.assignment_count}</strong> assignment${c.assignment_count === 1 ? '' : 's'}</span></div>
+          <div class="class-actions">
+            <button class="btn btn-sm btn-primary" data-add="${c.id}">${icon('plus')} Add students</button>
+            <button class="icon-btn" data-edit-class="${c.id}" title="Rename / describe">${icon('edit')}</button>
+            <button class="icon-btn" data-del-class="${c.id}" title="Delete class" style="color:var(--danger)">${icon('trash')}</button>
+          </div>
+        </div>`).join('')}</div>`
+        : emptyState('tag', classes.length ? 'No classes match your search' : 'No classes yet', 'Create classes such as CSE-3A or ECE-2B, then add students to them.')}`;
+
+    const byId = (id) => classes.find((c) => c.id === +id);
+    document.getElementById('add-class').onclick = () => classModal(null);
+    view.querySelectorAll('[data-edit-class]').forEach((b) => b.onclick = () => classModal(byId(b.dataset.editClass)));
+    view.querySelectorAll('[data-add]').forEach((b) => b.onclick = () => addStudentsModal(byId(b.dataset.add)));
+    view.querySelectorAll('[data-del-class]').forEach((b) => b.onclick = async () => {
+      const c = byId(b.dataset.delClass);
+      if (!(await confirmDialog(`Delete ${c.name}?`, c.student_count ? `Its ${c.student_count} student${c.student_count > 1 ? 's' : ''} will have no class until you move them to another one. Their accounts and work are kept.` : 'The class has no students.'))) return;
+      try { await api('DELETE', `/api/teacher/classes/${c.id}`); toast(`${c.name} deleted`, 'ok'); renderClasses(); } catch (e) { toast(e.message, 'bad'); }
+    });
+
+    function classModal(c) {
+      const m = modal({
+        title: c ? `Edit ${c.name}` : 'New class',
+        body: `<form id="c-form">
+          <div class="field"><label>Class name *</label><input name="name" required maxlength="50" value="${esc(c?.name || '')}" placeholder="e.g. CSE-3A" style="text-transform:uppercase"><span class="hint">${c ? 'Renaming moves its students and assignments to the new name.' : 'Use the name students know, e.g. year + branch + section.'}</span></div>
+          <div class="field"><label>Description</label><input name="description" maxlength="200" value="${esc(c?.description || '')}" placeholder="e.g. 3rd year CSE, section A · Room 204"></div>
+        </form>`,
+        footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="c-save">${icon('check')} ${c ? 'Save' : 'Create class'}</button>`,
+      });
+      const form = m.querySelector('#c-form'); form.name.focus();
+      const save = async () => {
+        if (!form.reportValidity()) return;
+        try {
+          const body = Object.fromEntries(new FormData(form).entries());
+          await api(c ? 'PUT' : 'POST', c ? `/api/teacher/classes/${c.id}` : '/api/teacher/classes', body);
+          toast(c ? 'Class updated' : `Class ${body.name.trim().toUpperCase()} created`, 'ok'); closeModal(); renderClasses();
+        } catch (e) { toast(e.message, 'bad'); }
+      };
+      m.querySelector('#c-save').onclick = save;
+      form.onsubmit = (e) => { e.preventDefault(); save(); };
+    }
+
+    function addStudentsModal(c) {
+      const candidates = students.filter((s) => s.group_name !== c.name);
+      const m = modal({
+        title: `Add students to ${c.name}`, wide: true,
+        body: candidates.length ? `<div class="field" style="margin-bottom:10px"><input id="as-q" placeholder="Search by name, roll number or class"></div>
+          <label class="check" style="margin-bottom:8px"><input type="checkbox" id="as-all"> Select all shown</label>
+          <div class="pick-list" id="as-list">${candidates.map((s) => `<label class="pick-row" data-q="${esc((s.name + ' ' + (s.roll_no || '') + ' ' + (s.group_name || 'no class')).toLowerCase())}">
+            <input type="checkbox" value="${s.id}"><span class="min0"><strong>${esc(s.name)}</strong><span class="dim"> · ${esc(s.roll_no || '—')}</span></span>${classLabel(s.group_name)}</label>`).join('')}</div>
+          <p class="hint" style="margin-top:8px">Students already in another class are moved to ${esc(c.name)}.</p>`
+          : `<p style="color:var(--text-secondary)">Every student is already in ${esc(c.name)}.</p>`,
+        footer: candidates.length ? `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="as-save">${icon('check')} Add selected</button>` : '<button class="btn btn-primary" data-close>OK</button>',
+      });
+      if (!candidates.length) return;
+      const rowsEl = [...m.querySelectorAll('.pick-row')];
+      const q = m.querySelector('#as-q'), all = m.querySelector('#as-all'), saveBtn = m.querySelector('#as-save');
+      const count = () => { const n = m.querySelectorAll('#as-list input:checked').length; saveBtn.innerHTML = `${icon('check')} Add ${n || ''} selected`.replace('  ', ' '); saveBtn.disabled = !n; };
+      q.oninput = () => { const t = q.value.toLowerCase(); rowsEl.forEach((r) => { r.hidden = !r.dataset.q.includes(t); }); };
+      all.onchange = () => { rowsEl.forEach((r) => { if (!r.hidden) r.querySelector('input').checked = all.checked; }); count(); };
+      m.querySelector('#as-list').addEventListener('change', count); count();
+      saveBtn.onclick = async () => {
+        const ids = [...m.querySelectorAll('#as-list input:checked')].map((i) => +i.value);
+        try { const r = await api('POST', `/api/teacher/classes/${c.id}/students`, { student_ids: ids }); toast(`${r.moved} student${r.moved === 1 ? '' : 's'} added to ${c.name}`, 'ok'); closeModal(); renderClasses(); }
+        catch (e) { toast(e.message, 'bad'); }
+      };
+    }
   }
 
   async function renderSettings() {
@@ -457,16 +568,18 @@
         <div class="field"><label>Email *</label><input name="email" type="email" required value="${esc(u?.email || '')}"></div>
         ${isStudent ? `<div class="grid-2">
           <div class="field"><label>Roll number *</label><input name="roll_no" required value="${esc(u?.roll_no || '')}" placeholder="CS2301"></div>
-          <div class="field"><label>Class / section *</label><input name="group_name" required list="groups" value="${esc(u?.group_name || '')}" placeholder="CSE-3A"><datalist id="groups">${groups.map((g) => `<option value="${esc(g)}">`).join('')}</datalist></div></div>` : ''}
+          ${classField('group_name', groups, u?.group_name || '', { label: u ? 'Class' : 'Class *', required: !u })}</div>` : ''}
         <div class="field"><label>${u ? 'New password (leave blank to keep)' : 'Password *'}</label><input name="password" type="password" minlength="6" ${u ? '' : 'required'} autocomplete="new-password"><span class="hint">${u ? 'Setting a new password signs the user out everywhere.' : 'Share it with the user; they can change it from their profile.'}</span></div>
       </form>`,
       footer: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" id="save-user">${icon('check')} ${u ? 'Save' : 'Create account'}</button>`,
     });
+    const uClass = isStudent ? wireClassField(m, 'group_name') : null;
     m.querySelector('#save-user').onclick = async () => {
       const form = m.querySelector('#u-form');
       if (!form.reportValidity()) return;
       const fd = Object.fromEntries(new FormData(form).entries());
       try {
+        if (uClass) fd.group_name = await uClass();
         if (u) { const body = { ...fd }; if (fd.password) body.new_password = fd.password; delete body.password; await api('PUT', `/api/teacher/users/${u.id}`, body); }
         else await api('POST', '/api/teacher/users', { role, ...fd });
         toast(u ? 'Account updated' : 'Account created', 'ok'); closeModal(); onDone();
@@ -544,6 +657,7 @@
       else if ((m = h.match(/^#\/assignments\/(\d+)(?:\/(submitted|graded|missing))?$/))) await renderSubmissions(+m[1], m[2] || 'all');
       else if (h === '#/grading') renderGrading();
       else if (h === '#/students') await renderUsers('student');
+      else if (h === '#/classes') await renderClasses();
       else if (h === '#/student-view') await renderStudentView();
       else if (h === '#/settings') await renderSettings();
       else if (h === '#/teachers') await renderUsers('teacher');
