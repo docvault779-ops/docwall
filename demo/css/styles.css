@@ -515,3 +515,17 @@ h3 > svg { width: 17px; height: 17px; flex: none; }
 .pick-row:last-child { border-bottom: 0; }
 .pick-row:hover { background: var(--surface-subtle); }
 .pick-row .min0 { flex: 1; min-width: 0; }
+
+/* ---------- Phone back button (top-left, every page) ---------- */
+.back-btn { display: none; }
+@media (max-width: 780px) {
+  .back-btn { display: inline-grid; place-items: center; flex: none; }
+  .back-btn[hidden] { display: none; }
+  .topbar .back-btn { width: 36px; height: 36px; margin-right: -6px; color: var(--text-main); }
+  .topbar .back-btn svg { width: 20px; height: 20px; }
+  .back-btn-dark { width: 36px; height: 36px; padding: 0; border-radius: 10px; border: 1px solid var(--sidebar-border); background: var(--sidebar-surface); color: var(--sidebar-text-bright); }
+  .back-btn-dark svg { width: 20px; height: 20px; }
+  .back-btn-dark:hover { background: var(--sidebar-hover); color: #fff; }
+  .auth-side .back-btn-dark { margin-right: -4px; }
+  .auth-side .brand { margin-right: auto; }
+}

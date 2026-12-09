@@ -498,5 +498,55 @@
     document.addEventListener('click', (e) => { if (sb.classList.contains('open') && !sb.contains(e.target) && !btn.contains(e.target)) sb.classList.remove('open'); });
   }
 
+  /* Phone back button (top-left on every page). Goes back through the pages visited in this tab;
+     with nothing to go back to it moves up one level (detail -> list -> dashboard, login -> home). */
+  function upFrom(hash) {
+    const path = (hash || '#/dashboard').split('?')[0];
+    if (hash.includes('?')) return path;
+    const parts = path.replace(/^#\//, '').split('/');
+    if (parts.length <= 1) return '#/dashboard';
+    parts.pop();
+    if (parts[parts.length - 1] === 'filter') parts.pop();
+    const up = '#/' + parts.join('/');
+    return up === '#/assignment' ? '#/assignments' : up;
+  }
+  function setupBackButton() {
+    const topbar = document.querySelector('.topbar');
+    const authSide = document.querySelector('.auth-side');
+    if (!topbar && !authSide) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = topbar ? 'icon-btn back-btn' : 'back-btn back-btn-dark';
+    btn.setAttribute('aria-label', 'Back');
+    btn.title = 'Back';
+    btn.innerHTML = ICONS.chevL;
+    if (topbar) {
+      const visited = [location.hash || '#/dashboard'];
+      let goingUp = false;   // moving up replaces the current entry, so Back never returns to it
+      const sync = () => { btn.hidden = visited.length <= 1 && (location.hash || '#/dashboard').split('?')[0] === '#/dashboard'; };
+      window.addEventListener('hashchange', () => {
+        const h = location.hash || '#/dashboard';
+        if (goingUp) { goingUp = false; visited[visited.length - 1] = h; }
+        else if (visited.length > 1 && visited[visited.length - 2] === h) visited.pop();
+        else if (visited[visited.length - 1] !== h) visited.push(h);
+        sync();
+      });
+      btn.onclick = () => {
+        if (visited.length > 1) history.back();
+        else { goingUp = true; location.replace(upFrom(location.hash || '#/dashboard')); }
+      };
+      topbar.insertBefore(btn, topbar.firstChild);
+      sync();
+    } else {
+      btn.onclick = () => {
+        const signup = document.getElementById('signup-view'), show = document.getElementById('show-login');
+        if (signup && !signup.hidden && show) show.click();
+        else location.href = '/';
+      };
+      authSide.insertBefore(btn, authSide.firstChild);
+    }
+  }
+  setupBackButton();
+
   window.UI = { confirmLogout, renameDialog, accountMenu, icon, esc, api, fmtDate, fmtDue, relDue, fmtSize, fileType, fileItem, filePicker, initials, toast, modal, closeModal: close, confirmDialog, emptyState, requireUser, logout, exitPreview, copyText, setupSidebarToggle, config, hoursLabel, outsideHours, dateTimePicker };
 })();

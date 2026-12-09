@@ -36,7 +36,8 @@
   const sortBy = (arr, ...keys) => arr.slice().sort((x, y) => { for (const k of keys) { const r = typeof k === 'function' ? k(x, y) : cmp(x[k], y[k]); if (r) return r; } return 0; });
   const num = (v) => (v == null ? '' : String(Number(v)));
   const normalizeCode = (c) => String(c || '').replace(/[\s-]/g, '').toUpperCase();
-  const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e || '');
+  // Demo only: emails are not checked, so any address (or none of the usual format) can sign up.
+  const validEmail = (e) => String(e || '').trim().length > 0;
   function require(body, ...fields) {
     const missing = fields.filter((f) => !String(body[f] == null ? '' : body[f]).trim());
     if (missing.length) throw new ApiError(400, 'Missing required field(s): ' + missing.join(', '));
@@ -166,7 +167,7 @@
   /* ---------- shared query helpers ---------- */
   const publicUser = (u) => ({ id: u.id, role: u.role, name: u.name, email: u.email, roll_no: u.roll_no, group_name: u.group_name, created_at: u.created_at, status: u.status || 'active', name_changes_left: Math.max(0, MAX_NAME_CHANGES - (u.name_changes || 0)) });
   const MAX_NAME_CHANGES = 2;
-  const allowedDomains = (db) => db.settings.allowed_email_domains.split(',').map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+  const allowedDomains = () => [];   // demo: no email-domain restriction
   const settingsPayload = (db) => ({ student_signup: db.settings.student_signup === '1', teacher_signup: db.settings.teacher_signup === '1', allowed_email_domains: allowedDomains(db), teacher_code: db.settings.teacher_code });
   const filesOf = (db, aid) => db.assignment_files.filter((f) => f.assignment_id === aid).map(({ id, assignment_id, filename, size, mime, uploaded_at }) => ({ id, assignment_id, filename, size, mime, uploaded_at }));
   const subFilesOf = (db, sid) => db.submission_files.filter((f) => f.submission_id === sid).map(({ id, submission_id, filename, size, mime }) => ({ id, submission_id, filename, size, mime }));
@@ -213,7 +214,7 @@
       if (expected && normalizeCode(body.access_code) !== expected) throw new ApiError(403, 'The teacher access code is wrong. Ask your department for the current code.');
     }
     const email = String(body.email).trim().toLowerCase();
-    if (!validEmail(email)) throw new ApiError(400, 'Please enter a valid email address.');
+    if (!validEmail(email)) throw new ApiError(400, 'Please enter an email address.');
     const domains = allowedDomains(db);
     if (domains.length && !domains.includes(email.split('@').pop())) throw new ApiError(400, 'Please use your ' + domains.map((d) => '@' + d).join(' or ') + ' address.');
     validatePassword(body.password);
@@ -527,7 +528,7 @@
     const roll = String(body.roll_no || '').trim().toUpperCase() || null;
     if (role === 'student') { require(body, 'roll_no', 'group_name'); if (rollTaken(db, roll)) throw new ApiError(409, 'Another student already has that roll number.'); }
     const email = String(body.email).trim().toLowerCase();
-    if (!validEmail(email)) throw new ApiError(400, 'Please enter a valid email address.');
+    if (!validEmail(email)) throw new ApiError(400, 'Please enter an email address.');
     validatePassword(body.password);
     if (emailTaken(db, email)) throw new ApiError(409, 'An account with that email already exists.');
     const u = { id: ++db.seq.users, role, name: String(body.name).trim(), email, roll_no: roll, group_name: role === 'student' ? className(db, body.group_name, true) : '', password_hash: hashPassword(body.password), created_at: nowIso(), status: 'active' };
@@ -539,7 +540,7 @@
     const u = findUser(db, uid);
     if (!u) throw new ApiError(404, 'User not found.');
     const email = String(body.email || u.email).trim().toLowerCase();
-    if (!validEmail(email)) throw new ApiError(400, 'Please enter a valid email address.');
+    if (!validEmail(email)) throw new ApiError(400, 'Please enter an email address.');
     if (emailTaken(db, email, uid)) throw new ApiError(409, 'Another account already uses that email.');
     const roll = ('roll_no' in body ? body.roll_no : u.roll_no) || null;
     const group = 'group_name' in body && u.role === 'student' ? className(db, body.group_name) : (u.group_name || '');
